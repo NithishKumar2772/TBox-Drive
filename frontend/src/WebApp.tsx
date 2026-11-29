@@ -18,6 +18,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 const json = (value: unknown): RequestInit => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
+const isPreviewableImage = (name: string) => /\.(?:jpe?g|png|gif)$/i.test(name);
 const bytes = (value: number) => {
   if (!value) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -40,6 +41,7 @@ export default function WebApp() {
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"files" | "transfers" | "settings">("files");
+  const [imagePreview, setImagePreview] = useState<{ file: CloudFile; src: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const connectAbort = useRef<AbortController | null>(null);
   const uploadRequest = useRef<XMLHttpRequest | null>(null);
@@ -286,6 +288,11 @@ export default function WebApp() {
     setCurrentPath(next);
   };
   const filtered = files.filter(file => file.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const previewFile = (file: CloudFile) => {
+    if (!accountID || !isPreviewableImage(file.name)) return;
+    const query = new URLSearchParams({ account_id: accountID, path: file.path });
+    setImagePreview({ file, src: `/api/thumbnail?${query.toString()}` });
+  };
 
   return (
     <main className="shell">
@@ -310,6 +317,15 @@ export default function WebApp() {
           {device && <div><p className="user-code">Code: {device.user_code || "Use the QR code"}</p>{device.qrcode_url && <img className="qr" src={device.qrcode_url.startsWith("data:") || device.qrcode_url.startsWith("http") ? device.qrcode_url : `data:image/png;base64,${device.qrcode_url}`} alt="TeraBox authorization QR code" />}{device.verification_url && <p><a href={device.verification_url} target="_blank" rel="noreferrer">Open TeraBox authorization</a></p>}</div>}
         </article>}
         {message && <div className="message" role="status">{message}</div>}
+        {imagePreview && <div className="preview-overlay" role="presentation" onClick={() => setImagePreview(null)}>
+          <section className="preview-dialog" role="dialog" aria-modal="true" aria-label={`Image preview: ${imagePreview.file.name}`} onClick={event => event.stopPropagation()}>
+            <div className="panel-head">
+              <div><p className="eyebrow">IMAGE PREVIEW</p><h2>{imagePreview.file.name}</h2></div>
+              <button className="secondary" onClick={() => setImagePreview(null)}>Close</button>
+            </div>
+            <img src={imagePreview.src} alt={imagePreview.file.name} onError={() => setMessage("Image preview could not be loaded. Refresh the folder and try again.")} />
+          </section>
+        </div>}
         {view === "files" && <>
           <div className="cards">
             <article><p>Cloud storage used</p><strong>{quota ? bytes(quota.used) : "—"}</strong><small>{quota ? `of ${bytes(quota.total)}` : "Connect an account to view quota"}</small></article>
@@ -324,7 +340,7 @@ export default function WebApp() {
               {filtered.map(file => <div className="file-row" key={file.id}>
                 <span><button className="file-name" disabled={!file.isDirectory} onClick={() => setCurrentPath(file.path)}><span className="file-icon">{file.isDirectory ? "▰" : "▤"}</span>{file.name}</button></span>
                 <span>{file.isDirectory ? "—" : bytes(file.size)}</span><span>{file.isDirectory ? "Folder" : "File"}</span>
-                <span className="row-actions">{!file.isDirectory && <button className="text-button" disabled={busy} onClick={() => void download(file)}>Download</button>}<button className="text-button" disabled={busy} onClick={() => void rename(file)}>Rename</button><button className="text-button" disabled={busy} onClick={() => void move(file)}>Move</button><button className="text-button" disabled={busy} onClick={() => void copy(file)}>Copy</button><button className="text-button danger-text" disabled={busy} onClick={() => void remove(file)}>Delete</button></span>
+                <span className="row-actions">{!file.isDirectory && isPreviewableImage(file.name) && <button className="text-button" disabled={busy} onClick={() => previewFile(file)}>Preview</button>}{!file.isDirectory && <button className="text-button" disabled={busy} onClick={() => void download(file)}>Download</button>}<button className="text-button" disabled={busy} onClick={() => void rename(file)}>Rename</button><button className="text-button" disabled={busy} onClick={() => void move(file)}>Move</button><button className="text-button" disabled={busy} onClick={() => void copy(file)}>Copy</button><button className="text-button danger-text" disabled={busy} onClick={() => void remove(file)}>Delete</button></span>
               </div>)}
             </div> : <div className="empty compact"><h3>{busy ? "Loading…" : "This folder is empty"}</h3><p>Upload files or open another folder.</p></div>}
             {nextPageToken && <div className="load-more"><button className="secondary" disabled={busy} onClick={() => void loadMoreFiles()}>{busy ? "Loading…" : "Load more files"}</button></div>}
