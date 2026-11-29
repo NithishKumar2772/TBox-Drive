@@ -45,6 +45,8 @@
 - [x] Windows WinFsp virtual-drive prototype: remote listing, on-demand whole-file cache hydration, upload-on-flush/close, rename/move/delete
 - [x] Serialize same-file cache hydration and preserve size-mismatched local cache data instead of silently overwriting possible unsynced edits
 - [x] Bounded TeraBox virtual-drive directory snapshot cache with 5-second TTL, estimated 32 MiB metadata budget, defensive copies, per-directory request coalescing and cancellation-safe mutation invalidation
+- [x] Bounded per-file virtual-drive hydration: share duplicate in-flight downloads, cap distinct downloads at four, reuse verified disk cache and preserve size-mismatched local edits
+- [x] Cancel mount-scoped provider operations and close directory/file hydration coalescers on virtual-drive unmount
 - [ ] Production-ready Windows virtual drive: byte-range streaming, offline pinning, cache eviction policy, reconnect and conflict-safe writes
 - [ ] macOS Finder/File Provider integration
 - [ ] Linux mount/file-manager integration
