@@ -95,8 +95,12 @@ The uploaded source archive is MIT-licensed. Any substantial copied or adapted p
 
 ## Current status
 
-- Source archive integrity and package structure: inspected.
-- Source/target architecture comparison: completed at repository/documentation level.
+- Source archive integrity and package structure: inspected (1,834 ZIP entries including the archive root; no corrupt member).
+- Source/target architecture comparison: completed.
 - Reuse matrix and phased migration plan: recorded.
-- TDrive source files imported into target: not yet done.
-- Code port, test execution and live provider acceptance: not yet done.
+- First targeted adaptation: TDrive's portable mount-path validation rules have been adapted to TBox-Drive's Windows virtual-drive path boundary. The TBox implementation normalizes Unicode to NFC and rejects traversal, ambiguous separators, Windows-reserved names, control/bidi characters, invalid UTF-8, non-portable characters and overlong paths/components.
+- Attribution: `THIRD_PARTY_NOTICES.md` records the TDrive MIT notice for the path-validation design reference.
+- Targeted unit tests added for normalized paths and invalid input.
+- Full TDrive source archive/files imported into the target repository: not yet done.
+- Latest Go/Windows CI for the path-validation change: pending; an earlier run failed because `golang.org/x/text` remained marked indirect after becoming a direct import. The module declaration has since been corrected and a new CI run was queued.
+- Full application build/test, broader subsystem ports and live TeraBox acceptance: not yet complete.
