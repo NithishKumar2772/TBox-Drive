@@ -95,12 +95,14 @@ The uploaded source archive is MIT-licensed. Any substantial copied or adapted p
 
 ## Current status
 
-- Source archive integrity and package structure: inspected (1,834 ZIP entries including the archive root; no corrupt member).
+- Source archive integrity and package structure: inspected (1,834 ZIP entries including archive root; no corrupt member).
 - Source/target architecture comparison: completed.
 - Reuse matrix and phased migration plan: recorded.
-- First targeted adaptation: TDrive's portable mount-path validation rules have been adapted to TBox-Drive's Windows virtual-drive path boundary. The TBox implementation normalizes Unicode to NFC and rejects traversal, ambiguous separators, Windows-reserved names, control/bidi characters, invalid UTF-8, non-portable characters and overlong paths/components.
-- Attribution: `THIRD_PARTY_NOTICES.md` records the TDrive MIT notice for the path-validation design reference.
-- Targeted unit tests added for normalized paths and invalid input.
-- Full TDrive source archive/files imported into the target repository: not yet done.
-- Latest Go/Windows CI for the path-validation change: pending; an earlier run failed because `golang.org/x/text` remained marked indirect after becoming a direct import. The module declaration has since been corrected and a new CI run was queued.
-- Full application build/test, broader subsystem ports and live TeraBox acceptance: not yet complete.
+- Portable path validation adapted from TDrive `backend/mountpath/path.go` into the TBox virtual-drive boundary. The implementation normalizes Unicode to NFC and rejects traversal, malformed separators, Windows-reserved names, control/bidi characters, invalid UTF-8, non-portable characters and oversized paths.
+- A generic weighted, TTL-aware LRU cache adapted from TDrive `backend/mountcache/lru.go` now lives in `internal/core/cache`.
+- The Windows virtual-drive provider path now uses a directory snapshot cache: 128-folder maximum, 32 MiB estimated metadata budget, 5-second TTL, defensive slice copies and generation-based invalidation after successful delete, rename/move and upload. A list request started before a mutation cannot repopulate the cache after invalidation.
+- Focused tests cover LRU expiry/eviction/weight/cloning, directory snapshot defensive copying, byte-budget eviction, expiry and stale-generation rejection.
+- TDrive MIT attribution for path validation and LRU design is recorded in `THIRD_PARTY_NOTICES.md`.
+- The latest run for the directory-cache commit is [GitHub Actions run 46253099532](https://github.com/NithishKumar2772/TBox-Drive/actions/runs/46253099532). Go tests passed; vulnerability scan, vet/build, frontend build and Windows build/tests were still running when this status was written.
+- Full TDrive source archive/files imported into the target repository: not done.
+- Full application live TeraBox account acceptance: not done.
