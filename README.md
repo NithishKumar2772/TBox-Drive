@@ -112,12 +112,14 @@ A successful GitHub Actions run proves only the steps configured in that run. It
 - Safe cloud move and copy operations from the desktop file explorer.
 - Active upload/download cancellation with persisted transfer state and progress reporting.
 - Windows WinFsp virtual-drive prototype.
+- On-demand image previews for JPG/JPEG, PNG and GIF files, with bounded local thumbnail generation and caching.
 
 ### Self-hosted browser client
 
 - Runs on the user's own Windows computer.
 - Serves the browser UI and Go API from a single loopback-only origin.
 - Account connection, file/folder browsing, quota, uploads, downloads, rename, delete and transfer history.
+- On-demand JPG/JPEG, PNG and GIF previews through the same-origin local API; preview requests verify the file path inside the configured TeraBox application folder.
 - Browser responses omit provider credential references; tokens remain in the Go process and OS credential vault.
 - Private startup launch URL exchanged for an HttpOnly, SameSite=Strict session cookie.
 - Same-origin mutation checks, Content Security Policy, no-store API responses and cloud-path confinement.
