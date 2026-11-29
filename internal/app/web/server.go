@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/NithishKumar2772/TBox-Drive/internal/app"
+	corecache "github.com/NithishKumar2772/TBox-Drive/internal/core/cache"
+	"github.com/NithishKumar2772/TBox-Drive/internal/core/media"
 	"github.com/NithishKumar2772/TBox-Drive/internal/core/transfer"
 	"github.com/NithishKumar2772/TBox-Drive/internal/providers/terabox"
 	"github.com/NithishKumar2772/TBox-Drive/internal/storage/sqlite"
@@ -31,6 +33,7 @@ import (
 type Server struct {
 	service *app.TeraBoxService
 	store *sqlite.Store
+	thumbnailer *media.Thumbnailer
 	applicationRoot string
 	sessionToken string
 	assets http.Handler
@@ -41,7 +44,11 @@ func NewServer(service *app.TeraBoxService, store *sqlite.Store, applicationRoot
 	if strings.TrimSpace(applicationRoot) == "" { return nil, errors.New("TeraBox application folder is required") }
 	token, err := newSessionToken()
 	if err != nil { return nil, fmt.Errorf("create local browser session token: %w", err) }
-	return &Server{service: service, store: store, applicationRoot: strings.TrimRight(applicationRoot, "/"), sessionToken: token, assets: http.FileServer(http.FS(Assets))}, nil
+	var thumbnailCache *corecache.DiskCache
+	if cacheRoot, cacheErr := os.UserCacheDir(); cacheErr == nil {
+		thumbnailCache = corecache.NewDiskCache(filepath.Join(cacheRoot, "TBox Drive", "web-thumbnails"), 512<<20)
+	}
+	return &Server{service: service, store: store, thumbnailer: media.NewThumbnailer(thumbnailCache, 4), applicationRoot: strings.TrimRight(applicationRoot, "/"), sessionToken: token, assets: http.FileServer(http.FS(Assets))}, nil
 }
 
 // Handler returns the HTTP handler. All routes are same-origin and loopback only.
@@ -54,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/connect/complete", s.connectComplete)
 	mux.HandleFunc("POST /api/accounts/disconnect", s.disconnect)
 	mux.HandleFunc("GET /api/files", s.files)
+	mux.HandleFunc("GET /api/thumbnail", s.thumbnail)
 	mux.HandleFunc("GET /api/quota", s.quota)
 	mux.HandleFunc("POST /api/upload", s.upload)
 	mux.HandleFunc("GET /api/download", s.download)
@@ -180,6 +188,71 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request) {
 	next := ""; if more { next = strconv.Itoa(page + 1) }
 	writeJSON(w, http.StatusOK, map[string]any{"files": items, "nextPageToken": next})
 }
+func (s *Server) thumbnail(w http.ResponseWriter, r *http.Request) {
+	if s.thumbnailer == nil {
+		http.Error(w, "thumbnail service is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	api, accountID, err := s.apiClient(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	remotePath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if err := s.validateCloudPath(remotePath); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	file, err := api.FindFileByPath(r.Context(), remotePath)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if file.IsDirectory {
+		http.Error(w, "directories do not have image thumbnails", http.StatusBadRequest)
+		return
+	}
+	if file.Size <= 0 {
+		http.Error(w, "empty files do not have image thumbnails", http.StatusBadRequest)
+		return
+	}
+	if file.Size > media.MaxThumbnailSourceBytes {
+		http.Error(w, media.ErrThumbnailSourceTooLarge.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
+	key, err := media.FileCacheKey("terabox", accountID, file)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	preview, err := s.thumbnailer.Get(r.Context(), key, func(ctx context.Context) (io.ReadCloser, error) {
+		body, size, downloadErr := api.DownloadWithSize(ctx, file.ID)
+		if downloadErr != nil {
+			return nil, downloadErr
+		}
+		if size > media.MaxThumbnailSourceBytes {
+			_ = body.Close()
+			return nil, media.ErrThumbnailSourceTooLarge
+		}
+		return body, nil
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", preview.ContentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(preview.Data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(preview.Data)
+}
+
+// Close stops in-flight thumbnail generation when the local web server shuts down.
+func (s *Server) Close() {
+	if s != nil && s.thumbnailer != nil {
+		s.thumbnailer.Close()
+	}
+}
+
 func (s *Server) quota(w http.ResponseWriter, r *http.Request) {
 	api, _, err := s.apiClient(r); if err != nil { writeError(w, err); return }
 	result, err := api.StorageQuota(r.Context()); if err != nil { writeError(w, err); return }
