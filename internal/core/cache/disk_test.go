@@ -11,13 +11,13 @@ import (
 	"time"
 )
 
-func TestCacheRejectsEntriesThatCannotFit(t *testing.T) {
+func TestDiskCacheRejectsEntriesThatCannotFit(t *testing.T) {
 	cache := NewDiskCache(t.TempDir(), 4)
 	if err := cache.Put("large", []byte("12345")); !errors.Is(err, ErrDiskCacheEntryTooLarge) {
 		t.Fatalf("Put oversized error = %v, want ErrDiskCacheEntryTooLarge", err)
 	}
 	if _, ok := cache.Get("large"); ok {
-		t.Fatal("oversized diskEntry was stored")
+		t.Fatal("oversized entry was stored")
 	}
 
 	disabled := NewDiskCache(t.TempDir(), 0)
@@ -26,7 +26,7 @@ func TestCacheRejectsEntriesThatCannotFit(t *testing.T) {
 	}
 }
 
-func TestCacheConcurrentWritesNeverExceedBudgetIncludingTemps(t *testing.T) {
+func TestDiskCacheConcurrentWritesNeverExceedBudgetIncludingTemps(t *testing.T) {
 	cache := NewDiskCache(t.TempDir(), 64)
 	const writers = 16
 	start := make(chan struct{})
@@ -63,7 +63,7 @@ func TestCacheConcurrentWritesNeverExceedBudgetIncludingTemps(t *testing.T) {
 	}
 }
 
-func TestCacheEvictsAnotherEntryWhenOldestDeleteFails(t *testing.T) {
+func TestDiskCacheEvictsAnotherEntryWhenOldestDeleteFails(t *testing.T) {
 	cache := NewDiskCache(t.TempDir(), 10)
 	if err := cache.Put("old", []byte("12345")); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestCacheEvictsAnotherEntryWhenOldestDeleteFails(t *testing.T) {
 	}
 }
 
-func TestCacheUsageAndClear(t *testing.T) {
+func TestDiskCacheUsageAndClear(t *testing.T) {
 	cache := NewDiskCache(t.TempDir(), 100)
 	if err := cache.Put("diskEntry", []byte("value")); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestCacheUsageAndClear(t *testing.T) {
 	}
 }
 
-func TestCacheStartupBoundsUndeletableOverflowMetadata(t *testing.T) {
+func TestDiskCacheStartupBoundsUndeletableOverflowMetadata(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"a.bin", "b.bin", "c.bin", "d.bin", "e.bin"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), diskCacheFileMode); err != nil {
@@ -146,7 +146,7 @@ func TestCacheStartupBoundsUndeletableOverflowMetadata(t *testing.T) {
 	}
 }
 
-func TestCachePutGetRoundTrip(t *testing.T) {
+func TestDiskCachePutGetRoundTrip(t *testing.T) {
 	c := NewDiskCache(t.TempDir(), 1<<20)
 	want := []byte("thumbnail-bytes")
 	if err := c.Put("100-200", want); err != nil {
@@ -161,7 +161,7 @@ func TestCachePutGetRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCacheConcurrentSameKeyWritesKeepAccurateAccounting(t *testing.T) {
+func TestDiskCacheConcurrentSameKeyWritesKeepAccurateAccounting(t *testing.T) {
 	cache := NewDiskCache(t.TempDir(), 1<<20)
 	const writers = 64
 	start := make(chan struct{})
@@ -194,7 +194,7 @@ func TestCacheConcurrentSameKeyWritesKeepAccurateAccounting(t *testing.T) {
 	}
 }
 
-func TestCacheMissReturnsFalse(t *testing.T) {
+func TestDiskCacheMissReturnsFalse(t *testing.T) {
 	c := NewDiskCache(t.TempDir(), 1<<20)
 	if _, ok := c.Get("nope"); ok {
 		t.Fatalf("expected miss")
@@ -211,7 +211,7 @@ func TestNilCacheIsDisabled(t *testing.T) {
 	}
 }
 
-func TestCacheEvictsToStayWithinBudget(t *testing.T) {
+func TestDiskCacheEvictsToStayWithinBudget(t *testing.T) {
 	dir := t.TempDir()
 	c := NewDiskCache(dir, 250)
 	val := bytes.Repeat([]byte{1}, 100)
@@ -255,7 +255,7 @@ func TestCacheEvictsToStayWithinBudget(t *testing.T) {
 	}
 }
 
-func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
+func TestDiskCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	c := NewDiskCache(t.TempDir(), 250)
 	val := bytes.Repeat([]byte{2}, 100)
 
@@ -285,7 +285,7 @@ func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	}
 }
 
-func TestCacheReloadsIndexFromDisk(t *testing.T) {
+func TestDiskCacheReloadsIndexFromDisk(t *testing.T) {
 	dir := t.TempDir()
 	first := NewDiskCache(dir, 1<<20)
 	if err := first.Put("persist", []byte("survives-restart")); err != nil {
@@ -303,7 +303,7 @@ func TestCacheReloadsIndexFromDisk(t *testing.T) {
 	}
 }
 
-func TestCacheCleansStrayTempFiles(t *testing.T) {
+func TestDiskCacheCleansStrayTempFiles(t *testing.T) {
 	dir := t.TempDir()
 	stray := filepath.Join(dir, diskCacheTempPrefix+"leftover")
 	if err := os.WriteFile(stray, []byte("interrupted"), 0o600); err != nil {
@@ -321,20 +321,20 @@ func TestCacheCleansStrayTempFiles(t *testing.T) {
 	}
 }
 
-func TestCacheGetLimitedRejectsOversizedEntry(t *testing.T) {
+func TestDiskCacheGetLimitedRejectsOversizedEntry(t *testing.T) {
 	cache := NewDiskCache(t.TempDir(), 1<<20)
 	if err := cache.Put("large", []byte("12345")); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cache.GetLimited("large", 4); ok {
-		t.Fatal("oversized diskEntry returned")
+		t.Fatal("oversized entry returned")
 	}
 	if raw, ok := cache.GetLimited("large", 5); !ok || string(raw) != "12345" {
 		t.Fatalf("bounded diskEntry=%q,%v", raw, ok)
 	}
 }
 
-func TestCacheUsesCollisionResistantShardedPaths(t *testing.T) {
+func TestDiskCacheUsesCollisionResistantShardedPaths(t *testing.T) {
 	dir := t.TempDir()
 	cache := NewDiskCache(dir, 1<<20)
 	for key, value := range map[string]string{"a/b": "slash", "a?b": "question"} {
@@ -358,7 +358,7 @@ func TestCacheUsesCollisionResistantShardedPaths(t *testing.T) {
 	}
 }
 
-func TestCacheBoundsIndexedEntriesAndReloadsShards(t *testing.T) {
+func TestDiskCacheBoundsIndexedEntriesAndReloadsShards(t *testing.T) {
 	dir := t.TempDir()
 	cache := NewDiskCache(dir, 1<<20)
 	cache.maxEntries = 2
@@ -369,7 +369,7 @@ func TestCacheBoundsIndexedEntriesAndReloadsShards(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	if cache.Has("one") {
-		t.Fatal("oldest diskEntry survived the diskEntry-count bound")
+		t.Fatal("oldest entry survived the entry-count bound")
 	}
 
 	reloaded := NewDiskCache(dir, 1<<20)
@@ -382,7 +382,7 @@ func TestCacheBoundsIndexedEntriesAndReloadsShards(t *testing.T) {
 	}
 }
 
-func TestCacheShardsAndFilesKeepPrivatePermissions(t *testing.T) {
+func TestDiskCacheShardsAndFilesKeepPrivatePermissions(t *testing.T) {
 	dir := t.TempDir()
 	cache := NewDiskCache(dir, 1<<20)
 	if err := cache.Put("private", []byte("thumbnail")); err != nil {
@@ -408,7 +408,7 @@ func TestCacheShardsAndFilesKeepPrivatePermissions(t *testing.T) {
 	}
 }
 
-func TestCacheReadsLegacyFlatEntryAndMigratesOnPut(t *testing.T) {
+func TestDiskCacheReadsLegacyFlatEntryAndMigratesOnPut(t *testing.T) {
 	dir := t.TempDir()
 	key := "legacy/key"
 	legacyPath := filepath.Join(dir, diskCacheLegacyFileName(key))
