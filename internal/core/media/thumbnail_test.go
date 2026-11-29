@@ -11,7 +11,6 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
