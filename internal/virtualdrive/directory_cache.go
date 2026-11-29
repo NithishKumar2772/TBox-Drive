@@ -1,7 +1,8 @@
 package virtualdrive
 
 import (
-	"sync"
+	"context"
+	"errors"
 	"time"
 
 	"github.com/NithishKumar2772/TBox-Drive/internal/core/cache"
@@ -9,20 +10,21 @@ import (
 )
 
 const (
-	defaultDirectoryCacheCapacity = 128
-	defaultDirectoryCacheBytes    = 32 << 20
-	defaultDirectoryCacheTTL      = 5 * time.Second
+	defaultDirectoryCacheCapacity       = 128
+	defaultDirectoryCacheBytes          = 32 << 20
+	defaultDirectoryCacheTTL             = 5 * time.Second
+	defaultDirectoryLoadConcurrency     = 8
+	estimatedDirectoryFileOverhead      = 128
 )
 
-const estimatedDirectoryFileOverhead = 128
+var errDirectorySnapshotInvalidated = errors.New("virtual drive: directory snapshot invalidated")
 
-// directoryListCache bounds both cached folders and estimated retained bytes.
-// A generation prevents a listing started before a cloud mutation from
-// repopulating the cache with stale contents.
+// directoryListCache bounds retained directory metadata and coalesces
+// simultaneous loads for the same remote directory. Mutations detach active
+// loads before clearing cached snapshots so stale responses cannot be published.
 type directoryListCache struct {
-	mu      sync.Mutex
 	entries *cache.LRU[string, []provider.File]
-	epoch   uint64
+	loads   *cache.Coalescer[string, []provider.File]
 }
 
 func newDirectoryListCache(capacity, maxBytes int, ttl time.Duration, now func() time.Time) *directoryListCache {
@@ -48,45 +50,54 @@ func newDirectoryListCache(capacity, maxBytes int, ttl time.Duration, now func()
 				return append([]provider.File(nil), files...)
 			},
 		}),
+		loads: cache.NewCoalescer[string, []provider.File](defaultDirectoryLoadConcurrency),
 	}
 }
 
-// get returns a snapshot and the cache generation observed atomically.
-func (c *directoryListCache) get(key string) (uint64, []provider.File, bool) {
+// getOrLoad returns a caller-owned snapshot. Concurrent requests for the same
+// directory share one remote listing. Each caller may cancel independently;
+// the shared load is canceled when its last waiter leaves.
+func (c *directoryListCache) getOrLoad(
+	ctx context.Context,
+	key string,
+	loader func(context.Context) ([]provider.File, error),
+) ([]provider.File, error) {
 	if c == nil {
-		return 0, nil, false
+		return loader(ctx)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	files, found := c.entries.Get(key)
-	return c.epoch, files, found
+	for {
+		files, err := c.loads.Load(
+			ctx,
+			context.WithoutCancel(ctx),
+			key,
+			func() ([]provider.File, bool) {
+				return c.entries.Get(key)
+			},
+			loader,
+			func(value []provider.File) {
+				c.entries.Put(key, value)
+			},
+		)
+		if errors.Is(err, errDirectorySnapshotInvalidated) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return append([]provider.File(nil), files...), nil
+	}
 }
 
-// put stores a snapshot only when no mutation has invalidated the generation
-// observed by the corresponding remote listing request.
-func (c *directoryListCache) put(key string, files []provider.File, observedEpoch uint64) bool {
-	if c == nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.epoch != observedEpoch {
-		return false
-	}
-	return c.entries.Put(key, files)
-}
-
-// invalidateAll clears all snapshots and detaches in-flight listing results
-// from the old generation. It is deliberately global because moving/deleting
-// a folder can make every cached descendant path stale.
+// invalidateAll cancels in-flight snapshot loads and clears the LRU as one
+// operation. A completion from an older load cannot overwrite fresh state.
 func (c *directoryListCache) invalidateAll() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	c.epoch++
-	c.entries.Clear()
-	c.mu.Unlock()
+	c.loads.InvalidateAll(errDirectorySnapshotInvalidated, c.entries.Clear)
 }
 
 func (c *directoryListCache) len() int {
