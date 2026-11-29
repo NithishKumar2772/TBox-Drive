@@ -44,6 +44,7 @@
 - [ ] Browser download progress/cancellation and cross-client transfer queue controls
 - [x] Windows WinFsp virtual-drive prototype: remote listing, on-demand whole-file cache hydration, upload-on-flush/close, rename/move/delete
 - [x] Serialize same-file cache hydration and preserve size-mismatched local cache data instead of silently overwriting possible unsynced edits
+- [x] Bounded TeraBox virtual-drive directory snapshot cache with 5-second TTL, estimated 32 MiB metadata budget, defensive copies and mutation-generation invalidation
 - [ ] Production-ready Windows virtual drive: byte-range streaming, offline pinning, cache eviction policy, reconnect and conflict-safe writes
 - [ ] macOS Finder/File Provider integration
 - [ ] Linux mount/file-manager integration
