@@ -62,6 +62,12 @@ func (c *directoryListCache) getOrLoad(
 	key string,
 	loader func(context.Context) ([]provider.File, error),
 ) ([]provider.File, error) {
+	if ctx == nil {
+		return nil, cache.ErrNilContext
+	}
+	if loader == nil {
+		return nil, errors.New("virtual drive: directory loader is required")
+	}
 	if c == nil {
 		return loader(ctx)
 	}
