@@ -106,6 +106,14 @@ func (c *directoryListCache) invalidateAll() {
 	c.loads.InvalidateAll(errDirectorySnapshotInvalidated, c.entries.Clear)
 }
 
+func (c *directoryListCache) close() {
+	if c == nil {
+		return
+	}
+	c.loads.Close(context.Canceled)
+	c.entries.Clear()
+}
+
 func (c *directoryListCache) len() int {
 	if c == nil {
 		return 0
