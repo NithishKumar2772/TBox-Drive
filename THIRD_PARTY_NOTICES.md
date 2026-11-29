@@ -12,6 +12,8 @@ the MIT-licensed TDrive source archive (Copyright (c) 2026 Jeetraj):
 - `internal/core/cache/coalescer.go`: cancellable, bounded per-key load
   coalescing and atomic invalidation design, adapted from
   `backend/mountcache/coalescer.go`.
+- `internal/core/cache/disk.go`: bounded, persistent LRU byte-cache design,
+  adapted from `backend/thumbnail/cache.go`.
 
 These adaptations are licensed under the MIT License reproduced below.
 
