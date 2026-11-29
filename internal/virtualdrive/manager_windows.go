@@ -138,8 +138,8 @@ func (fs *cloudFileSystem) listRemote(ctx context.Context, remoteDir string) ([]
 }
 
 // invalidateDirectoryCache discards all cached directory snapshots after a
-// successful remote mutation. The generation check prevents a listing that
-// started before the mutation from repopulating the cache afterward.
+// successful remote mutation. It also cancels and detaches active loads so an
+// older provider response cannot repopulate the cache after invalidation.
 func (fs *cloudFileSystem) invalidateDirectoryCache() {
 	if fs != nil && fs.directoryCache != nil {
 		fs.directoryCache.invalidateAll()
