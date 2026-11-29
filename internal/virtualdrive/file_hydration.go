@@ -9,8 +9,6 @@ import (
 
 const defaultFileHydrationConcurrency = 4
 
-var errFileHydrationInvalidated = errors.New("virtual drive: file hydration invalidated")
-
 // fileHydrationCache coalesces in-flight downloads without retaining a mutex
 // for every file ever opened. Completed files remain in the disk cache and are
 // checked by lookup before a new remote request is started.
@@ -22,6 +20,13 @@ func newFileHydrationCache(maxConcurrent int) *fileHydrationCache {
 	return &fileHydrationCache{
 		loads: cache.NewCoalescer[string, string](maxConcurrent),
 	}
+}
+
+func (c *fileHydrationCache) close() {
+	if c == nil || c.loads == nil {
+		return
+	}
+	c.loads.Close(context.Canceled)
 }
 
 func (c *fileHydrationCache) getOrLoad(
