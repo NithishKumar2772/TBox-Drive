@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	corecache "github.com/NithishKumar2772/TBox-Drive/internal/core/cache"
 )
 
 func TestFileHydrationCacheCloseRejectsNewLoads(t *testing.T) {
