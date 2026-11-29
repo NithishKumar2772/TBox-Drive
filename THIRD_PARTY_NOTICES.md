@@ -9,6 +9,9 @@ the MIT-licensed TDrive source archive (Copyright (c) 2026 Jeetraj):
   adapted from `backend/mountpath/path.go`.
 - `internal/core/cache/lru.go`: weighted, TTL-aware, concurrency-safe LRU
   cache design, adapted from `backend/mountcache/lru.go`.
+- `internal/core/cache/coalescer.go`: cancellable, bounded per-key load
+  coalescing and atomic invalidation design, adapted from
+  `backend/mountcache/coalescer.go`.
 
 These adaptations are licensed under the MIT License reproduced below.
 
