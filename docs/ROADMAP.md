@@ -72,6 +72,7 @@
 - [ ] Reviewed Argon2id + XChaCha20-Poly1305 chunked file container and key lifecycle
 - [ ] Per-upload encryption choice and local decryption
 - [ ] Encrypted cache, secure temporary-file cleanup and recovery-key workflow
+- [x] On-demand PNG/JPEG/GIF image thumbnails in desktop and self-hosted Web (bounded source size/dimensions, 512 px PNG output, persistent cache, duplicate-load coalescing and TeraBox application-folder path verification)
 - [ ] Image/PDF/text/code preview and media gallery
 - [ ] Audio/video streaming, subtitles, playback position and MPV integration
 - [ ] ZIP/TAR/TAR.GZ import and optional extraction
