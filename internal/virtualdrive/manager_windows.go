@@ -53,6 +53,12 @@ func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicati
 	fs := &cloudFileSystem{
 		ctx: ctx, api: factory, root: strings.TrimRight(applicationRoot, "/"),
 		cacheDir: cacheDir,
+		directoryCache: newDirectoryListCache(
+			defaultDirectoryCacheCapacity,
+			defaultDirectoryCacheBytes,
+			defaultDirectoryCacheTTL,
+			nil,
+		),
 	}
 	behavior, err := gofs.NewOptions(fs, gofs.WithCaseInsensitive(true), gofs.WithProvideFileID(true))
 	if err != nil { return m.status, fmt.Errorf("initialize WinFsp filesystem: %w", err) }
@@ -84,11 +90,12 @@ func (m *Manager) GetStatus() Status {
 }
 
 type cloudFileSystem struct {
-	ctx context.Context
-	api APIClientFactory
-	root string
-	cacheDir string
-	cacheLocks sync.Map
+	ctx            context.Context
+	api             APIClientFactory
+	root            string
+	cacheDir        string
+	directoryCache  *directoryListCache
+	cacheLocks      sync.Map
 }
 
 func (fs *cloudFileSystem) apiClient() (*terabox.APIClient, error) {
@@ -103,16 +110,50 @@ func (fs *cloudFileSystem) remotePath(name string) (string, error) {
 }
 
 func (fs *cloudFileSystem) list(remoteDir string) ([]provider.File, error) {
+	if fs.directoryCache == nil {
+		return fs.listRemote(remoteDir)
+	}
+	epoch, cached, found := fs.directoryCache.get(remoteDir)
+	if found {
+		return cached, nil
+	}
+	files, err := fs.listRemote(remoteDir)
+	if err != nil {
+		return nil, err
+	}
+	// If a mutation happened while the provider request was in flight, put
+	// rejects this stale generation. The caller still receives the response
+	// for its already-started operation, but future lookups fetch fresh data.
+	fs.directoryCache.put(remoteDir, files, epoch)
+	return files, nil
+}
+
+func (fs *cloudFileSystem) listRemote(remoteDir string) ([]provider.File, error) {
 	api, err := fs.apiClient()
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	var all []provider.File
 	for page := 1; page <= 1000; page++ {
 		items, more, err := api.ListDirectory(fs.ctx, remoteDir, page, 1000)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		all = append(all, items...)
-		if !more { return all, nil }
+		if !more {
+			return all, nil
+		}
 	}
 	return nil, errors.New("TeraBox directory exceeded the 1000-page safety limit")
+}
+
+// invalidateDirectoryCache discards all cached directory snapshots after a
+// successful remote mutation. The generation check prevents a listing that
+// started before the mutation from repopulating the cache afterward.
+func (fs *cloudFileSystem) invalidateDirectoryCache() {
+	if fs != nil && fs.directoryCache != nil {
+		fs.directoryCache.invalidateAll()
+	}
 }
 
 func (fs *cloudFileSystem) lookup(name string) (provider.File, error) {
@@ -144,27 +185,57 @@ func (fs *cloudFileSystem) Mkdir(name string, perm os.FileMode) error {
 
 func (fs *cloudFileSystem) Remove(name string) error {
 	remote, err := fs.remotePath(name)
-	if err != nil { return err }
-	if remote == fs.root + "/" { return errors.New("the TeraBox application root cannot be deleted") }
-	item, err := fs.lookup(name); if err != nil { return err }; remote = item.Path
+	if err != nil {
+		return err
+	}
+	if remote == fs.root+"/" {
+		return errors.New("the TeraBox application root cannot be deleted")
+	}
+	item, err := fs.lookup(name)
+	if err != nil {
+		return err
+	}
 	api, err := fs.apiClient()
-	if err != nil { return err }
-	return api.DeletePath(fs.ctx, remote)
+	if err != nil {
+		return err
+	}
+	if err := api.DeletePath(fs.ctx, item.Path); err != nil {
+		return err
+	}
+	fs.invalidateDirectoryCache()
+	return nil
 }
 
 func (fs *cloudFileSystem) Rename(source, target string) error {
 	src, err := fs.remotePath(source)
-	if err != nil { return err }
-	item, lookupErr := fs.lookup(source); if lookupErr != nil { return lookupErr }; src = item.Path
-	dst, err := fs.remotePath(target)
-	if err != nil { return err }
-	if src == fs.root + "/" || dst == fs.root + "/" { return errors.New("the TeraBox application root cannot be renamed") }
-	api, err := fs.apiClient()
-	if err != nil { return err }
-	if path.Dir(src) == path.Dir(dst) {
-		return api.Rename(fs.ctx, src, path.Base(dst))
+	if err != nil {
+		return err
 	}
-	return api.Move(fs.ctx, src, path.Dir(dst), path.Base(dst))
+	item, err := fs.lookup(source)
+	if err != nil {
+		return err
+	}
+	src = item.Path
+	dst, err := fs.remotePath(target)
+	if err != nil {
+		return err
+	}
+	if src == fs.root+"/" || dst == fs.root+"/" {
+		return errors.New("the TeraBox application root cannot be renamed")
+	}
+	api, err := fs.apiClient()
+	if err != nil {
+		return err
+	}
+	if path.Dir(src) == path.Dir(dst) {
+		err = api.Rename(fs.ctx, src, path.Base(dst))
+	} else {
+		err = api.Move(fs.ctx, src, path.Dir(dst), path.Base(dst))
+	}
+	if err == nil {
+		fs.invalidateDirectoryCache()
+	}
+	return err
 }
 
 func (fs *cloudFileSystem) OpenFile(name string, flag int, perm os.FileMode) (gofs.File, error) {
@@ -313,15 +384,27 @@ func (h *cloudHandle) Readdir(count int) ([]os.FileInfo,error) {
 	return result,nil
 }
 func (h *cloudHandle) uploadIfDirty() error {
-	if !h.dirty || h.file==nil || h.filesystem==nil{return nil}
-	if err:=h.file.Sync();err!=nil{return err}
-	api,err:=h.filesystem.apiClient();if err!=nil{return err}
+	if !h.dirty || h.file == nil || h.filesystem == nil {
+		return nil
+	}
+	if err := h.file.Sync(); err != nil {
+		return err
+	}
+	api, err := h.filesystem.apiClient()
+	if err != nil {
+		return err
+	}
 	policy := 0
-	if h.overwrite { policy = 3 }
-	if _,err:=api.UploadFile(h.filesystem.ctx,h.file.Name(),h.remotePath,terabox.UploadOptions{RenamePolicy: &policy});err!=nil{return fmt.Errorf("upload edited virtual-drive file: %w",err)}
-	h.dirty=false
-	h.overwrite=true
-	h.invalidateCache=true
+	if h.overwrite {
+		policy = 3
+	}
+	if _, err := api.UploadFile(h.filesystem.ctx, h.file.Name(), h.remotePath, terabox.UploadOptions{RenamePolicy: &policy}); err != nil {
+		return fmt.Errorf("upload edited virtual-drive file: %w", err)
+	}
+	h.dirty = false
+	h.overwrite = true
+	h.invalidateCache = true
+	h.filesystem.invalidateDirectoryCache()
 	return nil
 }
 func (h *cloudHandle) Close() error {
