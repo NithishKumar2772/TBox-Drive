@@ -189,6 +189,11 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": items, "nextPageToken": next})
 }
 func (s *Server) thumbnail(w http.ResponseWriter, r *http.Request) {
+	remotePath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if err := s.validateCloudPath(remotePath); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if s.thumbnailer == nil {
 		http.Error(w, "thumbnail service is unavailable", http.StatusServiceUnavailable)
 		return
@@ -196,11 +201,6 @@ func (s *Server) thumbnail(w http.ResponseWriter, r *http.Request) {
 	api, accountID, err := s.apiClient(r)
 	if err != nil {
 		writeError(w, err)
-		return
-	}
-	remotePath := strings.TrimSpace(r.URL.Query().Get("path"))
-	if err := s.validateCloudPath(remotePath); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	file, err := api.FindFileByPath(r.Context(), remotePath)
@@ -472,6 +472,7 @@ func (s *Server) ListenAndServe(ctx context.Context, address string) error {
 	if address=="" { address="127.0.0.1:8765" }
 	host,_,err:=net.SplitHostPort(address); if err!=nil{return fmt.Errorf("invalid web listen address: %w",err)}
 	ip:=net.ParseIP(host); if ip==nil || !ip.IsLoopback() { return errors.New("web server may only bind to a loopback IP address") }
+	defer s.Close()
 	server:=&http.Server{Addr:address,Handler:s.Handler(),ReadHeaderTimeout:5*time.Second,IdleTimeout:60*time.Second,MaxHeaderBytes:1<<20}
 	errCh:=make(chan error,1)
 	go func(){errCh<-server.ListenAndServe()}()
