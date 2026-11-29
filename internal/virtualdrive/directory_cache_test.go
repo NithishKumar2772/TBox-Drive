@@ -11,6 +11,22 @@ import (
 	"github.com/NithishKumar2772/TBox-Drive/internal/core/provider"
 )
 
+func TestDirectoryListCacheCloseRejectsNewLoads(t *testing.T) {
+	cache := newDirectoryListCache(2, 1<<20, time.Minute, nil)
+	cache.close()
+	var called atomic.Int32
+	_, err := cache.getOrLoad(context.Background(), "/after-close", func(context.Context) ([]provider.File, error) {
+		called.Add(1)
+		return []provider.File{{ID: "unexpected"}}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("getOrLoad() after close error = %v, want context.Canceled", err)
+	}
+	if got := called.Load(); got != 0 {
+		t.Fatalf("loader calls after close = %d, want 0", got)
+	}
+}
+
 func TestDirectoryListCacheClonesSnapshotsAndExpires(t *testing.T) {
 	now := time.Date(2026, time.November, 29, 10, 0, 0, 0, time.UTC)
 	cache := newDirectoryListCache(2, 1<<20, time.Minute, func() time.Time { return now })
