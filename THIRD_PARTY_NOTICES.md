@@ -1,10 +1,16 @@
 # Third-party notices
 
-## TDrive path-validation design reference
+## TDrive source adaptations
 
-The portable mounted-path validation approach in
-`internal/virtualdrive/manager.go` is adapted from the path-safety rules in
-TDrive's `backend/mountpath/path.go`.
+The following TBox-Drive code adapts design and implementation portions from
+the MIT-licensed TDrive source archive (Copyright (c) 2026 Jeetraj):
+
+- `internal/virtualdrive/manager.go`: portable mounted-path validation rules,
+  adapted from `backend/mountpath/path.go`.
+- `internal/core/cache/lru.go`: weighted, TTL-aware, concurrency-safe LRU
+  cache design, adapted from `backend/mountcache/lru.go`.
+
+These adaptations are licensed under the MIT License reproduced below.
 
 Copyright (c) 2026 Jeetraj
 
