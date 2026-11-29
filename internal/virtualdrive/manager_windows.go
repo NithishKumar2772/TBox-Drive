@@ -111,31 +111,21 @@ func (fs *cloudFileSystem) remotePath(name string) (string, error) {
 
 func (fs *cloudFileSystem) list(remoteDir string) ([]provider.File, error) {
 	if fs.directoryCache == nil {
-		return fs.listRemote(remoteDir)
+		return fs.listRemote(fs.ctx, remoteDir)
 	}
-	epoch, cached, found := fs.directoryCache.get(remoteDir)
-	if found {
-		return cached, nil
-	}
-	files, err := fs.listRemote(remoteDir)
-	if err != nil {
-		return nil, err
-	}
-	// If a mutation happened while the provider request was in flight, put
-	// rejects this stale generation. The caller still receives the response
-	// for its already-started operation, but future lookups fetch fresh data.
-	fs.directoryCache.put(remoteDir, files, epoch)
-	return files, nil
+	return fs.directoryCache.getOrLoad(fs.ctx, remoteDir, func(ctx context.Context) ([]provider.File, error) {
+		return fs.listRemote(ctx, remoteDir)
+	})
 }
 
-func (fs *cloudFileSystem) listRemote(remoteDir string) ([]provider.File, error) {
+func (fs *cloudFileSystem) listRemote(ctx context.Context, remoteDir string) ([]provider.File, error) {
 	api, err := fs.apiClient()
 	if err != nil {
 		return nil, err
 	}
 	var all []provider.File
 	for page := 1; page <= 1000; page++ {
-		items, more, err := api.ListDirectory(fs.ctx, remoteDir, page, 1000)
+		items, more, err := api.ListDirectory(ctx, remoteDir, page, 1000)
 		if err != nil {
 			return nil, err
 		}
