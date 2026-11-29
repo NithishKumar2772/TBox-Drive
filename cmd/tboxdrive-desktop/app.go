@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,9 @@ import (
 	"time"
 
 	"github.com/NithishKumar2772/TBox-Drive/internal/app"
+	corecache "github.com/NithishKumar2772/TBox-Drive/internal/core/cache"
 	"github.com/NithishKumar2772/TBox-Drive/internal/core/account"
+	"github.com/NithishKumar2772/TBox-Drive/internal/core/media"
 	"github.com/NithishKumar2772/TBox-Drive/internal/core/provider"
 	"github.com/NithishKumar2772/TBox-Drive/internal/core/transfer"
 	"github.com/NithishKumar2772/TBox-Drive/internal/providers/terabox"
@@ -46,6 +49,7 @@ type DesktopApp struct {
 	ctx context.Context
 	store *sqlite.Store
 	service *app.TeraBoxService
+	thumbnailer *media.Thumbnailer
 	drive *virtualdrive.Manager
 	applicationRoot string
 	message string
@@ -56,9 +60,13 @@ type DesktopApp struct {
 	transferWG sync.WaitGroup
 	shuttingDown bool
 }
-func NewDesktopApp()*DesktopApp{return &DesktopApp{drive:virtualdrive.NewManager(),transferCancels:make(map[string]context.CancelFunc),message:"Starting TBox Drive…"}}
+func NewDesktopApp()*DesktopApp{return &DesktopApp{drive:virtualdrive.NewManager(),thumbnailer:media.NewThumbnailer(nil,4),transferCancels:make(map[string]context.CancelFunc),message:"Starting TBox Drive…"}}
 func(d *DesktopApp)startup(ctx context.Context){
 	d.ctx=ctx
+	if cacheRoot, cacheErr := os.UserCacheDir(); cacheErr == nil {
+		if d.thumbnailer != nil { d.thumbnailer.Close() }
+		d.thumbnailer = media.NewThumbnailer(corecache.NewDiskCache(filepath.Join(cacheRoot, "TBox Drive", "thumbnails"), 512<<20), 4)
+	}
 	configDir,err:=os.UserConfigDir();if err!=nil{d.message="Cannot locate the user configuration directory: "+err.Error();return}
 	store,err:=sqlite.Open(filepath.Join(configDir,"TBox Drive","tbox.db"));if err!=nil{d.message="Cannot open local database: "+err.Error();return};d.store=store
 	clientID:=os.Getenv("TBOX_TERABOX_CLIENT_ID");clientSecret:=os.Getenv("TBOX_TERABOX_CLIENT_SECRET");privateSecret:=os.Getenv("TBOX_TERABOX_PRIVATE_SECRET");d.applicationRoot=os.Getenv("TBOX_TERABOX_APP_FOLDER")
@@ -69,6 +77,9 @@ func(d *DesktopApp)startup(ctx context.Context){
 	d.service=service;d.message="TBox Drive is ready."
 }
 func(d *DesktopApp)shutdown(context.Context){
+	if d.thumbnailer != nil {
+		d.thumbnailer.Close()
+	}
 	d.transferMu.Lock()
 	d.shuttingDown = true
 	for _, cancel := range d.transferCancels { cancel() }
@@ -188,6 +199,37 @@ func(d *DesktopApp)CopyFile(accountID,remotePath,destinationDir,newName string)e
 	return api.Copy(d.ctx,remotePath,destinationDir,newName)
 }
 func(d *DesktopApp)MoveFile(accountID,remotePath,destinationDir,newName string)error{if err:=d.requireService();err!=nil{return err};api,err:=d.service.NewAPIClient(d.ctx,accountID);if err!=nil{return err};return api.Move(d.ctx,remotePath,destinationDir,newName)}
+
+// GetFileThumbnail returns a bounded PNG data URI for a file listed beneath
+// the configured TeraBox application folder. The file is re-resolved before
+// download so stale or forged IDs cannot bypass the application's path scope.
+func(d *DesktopApp)GetFileThumbnail(accountID string, requested provider.File)(string,error){
+	if err:=d.requireService();err!=nil{return "",err}
+	if d.thumbnailer==nil{return "",errors.New("thumbnail service is unavailable")}
+	if requested.IsDirectory{return "",errors.New("directories do not have image thumbnails")}
+	if requested.Size<=0{return "",errors.New("empty files do not have image thumbnails")}
+	if requested.Size>media.MaxThumbnailSourceBytes{return "",media.ErrThumbnailSourceTooLarge}
+	api,err:=d.service.NewAPIClient(d.ctx,accountID);if err!=nil{return "",err}
+	verified,err:=api.FindFileByPath(d.ctx,requested.Path);if err!=nil{return "",err}
+	if verified.IsDirectory || verified.ID!=requested.ID {
+		return "",errors.New("file changed or no longer matches the current folder listing; refresh and try again")
+	}
+	if verified.Size<=0{return "",errors.New("empty files do not have image thumbnails")}
+	if verified.Size>media.MaxThumbnailSourceBytes{return "",media.ErrThumbnailSourceTooLarge}
+	key,err:=media.FileCacheKey("terabox",accountID,verified);if err!=nil{return "",err}
+	preview,err:=d.thumbnailer.Get(d.ctx,key,func(loadCtx context.Context)(io.ReadCloser,error){
+		body,size,downloadErr:=api.DownloadWithSize(loadCtx,verified.ID)
+		if downloadErr!=nil{return nil,downloadErr}
+		if size>media.MaxThumbnailSourceBytes {
+			_ = body.Close()
+			return nil,media.ErrThumbnailSourceTooLarge
+		}
+		return body,nil
+	})
+	if err!=nil{return "",err}
+	return "data:image/png;base64,"+base64.StdEncoding.EncodeToString(preview.Data),nil
+}
+
 func(d *DesktopApp)DownloadFile(accountID,fileID,fileName string,size int64,taskID string)(saved string,retErr error){
 	if err:=d.requireService();err!=nil{return "",err}
 	if size<0{return "",errors.New("download size cannot be negative")}

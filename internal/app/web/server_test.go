@@ -238,3 +238,30 @@ func TestDownloadResponseWriterPersistsStreamingProgress(t *testing.T) {
 		t.Fatalf("transfer progress = %d/%d status %s, want 5/5 running", got.Transferred, got.Size, got.Status)
 	}
 }
+
+func TestThumbnailEndpointRejectsPathsOutsideApplicationFolder(t *testing.T) {
+	server := testServer(t)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/api/thumbnail?path=%2FApps%2FOther%2Fsecret.png", nil)
+	req.Host = "127.0.0.1:8765"
+	req.AddCookie(&http.Cookie{Name: "tbox_local_session", Value: server.sessionToken})
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "outside") && !strings.Contains(response.Body.String(), "application") {
+		t.Fatalf("expected path-scope error, got %s", response.Body.String())
+	}
+}
+
+func TestThumbnailEndpointRequiresSession(t *testing.T) {
+	server := testServer(t)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/api/thumbnail?account_id=terabox%3A1&path=%2FApps%2FTBox-Drive%2Fphoto.png", nil)
+	req.Host = "127.0.0.1:8765"
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401; body=%s", response.Code, response.Body.String())
+	}
+}
+

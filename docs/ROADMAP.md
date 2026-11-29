@@ -44,6 +44,10 @@
 - [ ] Browser download progress/cancellation and cross-client transfer queue controls
 - [x] Windows WinFsp virtual-drive prototype: remote listing, on-demand whole-file cache hydration, upload-on-flush/close, rename/move/delete
 - [x] Serialize same-file cache hydration and preserve size-mismatched local cache data instead of silently overwriting possible unsynced edits
+- [x] Bounded TeraBox virtual-drive directory snapshot cache with 5-second TTL, estimated 32 MiB metadata budget, defensive copies, per-directory request coalescing and cancellation-safe mutation invalidation
+- [x] Bounded per-file virtual-drive hydration: share duplicate in-flight downloads, cap distinct downloads at four, reuse verified disk cache and preserve size-mismatched local edits
+- [x] Cancel mount-scoped provider operations and close directory/file hydration coalescers on virtual-drive unmount
+- [x] Add provider-neutral persistent disk cache with bounded LRU, entry count, hashed paths, private permissions and concurrent-write byte reservations
 - [ ] Production-ready Windows virtual drive: byte-range streaming, offline pinning, cache eviction policy, reconnect and conflict-safe writes
 - [ ] macOS Finder/File Provider integration
 - [ ] Linux mount/file-manager integration
@@ -68,6 +72,7 @@
 - [ ] Reviewed Argon2id + XChaCha20-Poly1305 chunked file container and key lifecycle
 - [ ] Per-upload encryption choice and local decryption
 - [ ] Encrypted cache, secure temporary-file cleanup and recovery-key workflow
+- [x] On-demand PNG/JPEG/GIF image thumbnails in desktop and self-hosted Web (bounded source size/dimensions, 512 px PNG output, persistent cache, duplicate-load coalescing and TeraBox application-folder path verification)
 - [ ] Image/PDF/text/code preview and media gallery
 - [ ] Audio/video streaming, subtitles, playback position and MPV integration
 - [ ] ZIP/TAR/TAR.GZ import and optional extraction

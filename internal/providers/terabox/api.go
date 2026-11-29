@@ -169,6 +169,46 @@ func (c *APIClient) ListDirectory(ctx context.Context, dir string, page, pageSiz
 	return files, result.HasMore == 1, nil
 }
 
+// FindFileByPath resolves one file from a parent-directory listing. It is
+// intentionally bounded so callers can verify that a file ID belongs to the
+// configured application folder before requesting a preview or download.
+func (c *APIClient) FindFileByPath(ctx context.Context, remotePath string) (provider.File, error) {
+	clean, err := normalizeAbsoluteCloudPath(remotePath)
+	if err != nil {
+		return provider.File{}, err
+	}
+	if err := c.validateRemotePath(clean); err != nil {
+		return provider.File{}, err
+	}
+	if clean == "/" || c.isApplicationRoot(clean) {
+		return provider.File{}, errors.New("a file path beneath the application folder is required")
+	}
+	separator := strings.LastIndex(clean, "/")
+	parent := "/"
+	if separator > 0 {
+		parent = clean[:separator]
+	}
+
+	const pageSize = 1000
+	const maxPages = 100
+	for page := 1; page <= maxPages; page++ {
+		items, more, listErr := c.ListDirectory(ctx, parent, page, pageSize)
+		if listErr != nil {
+			return provider.File{}, fmt.Errorf("verify TeraBox file path: %w", listErr)
+		}
+		for _, item := range items {
+			candidate, normalizeErr := normalizeAbsoluteCloudPath(item.Path)
+			if normalizeErr == nil && candidate == clean {
+				return item, nil
+			}
+		}
+		if !more {
+			return provider.File{}, errors.New("TeraBox file was not found in the requested application folder")
+		}
+	}
+	return provider.File{}, errors.New("TeraBox parent directory exceeded the 100-page verification limit")
+}
+
 func (c *APIClient) StorageQuota(ctx context.Context) (Quota, error) {
 	q := url.Values{"access_tokens": {c.accessToken}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBase+"/openapi/api/quota?"+q.Encode(), nil)

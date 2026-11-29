@@ -24,10 +24,11 @@ import (
 )
 
 type Manager struct {
-	mu sync.Mutex
-	mount *winfsp.FileSystem
+	mu         sync.Mutex
+	mount      *winfsp.FileSystem
 	filesystem *cloudFileSystem
-	status Status
+	cancel     context.CancelFunc
+	status     Status
 }
 
 func NewManager() *Manager {
@@ -37,6 +38,12 @@ func NewManager() *Manager {
 func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicationRoot, cacheDir, mountpoint string) (Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if ctx == nil {
+		return m.status, errors.New("mount context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return m.status, err
+	}
 	if m.mount != nil {
 		return m.status, errors.New("TBox Drive virtual drive is already mounted")
 	}
@@ -50,17 +57,31 @@ func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicati
 	if err := os.MkdirAll(cacheDir, 0700); err != nil {
 		return m.status, fmt.Errorf("create virtual-drive cache: %w", err)
 	}
+	mountContext, cancel := context.WithCancel(ctx)
 	fs := &cloudFileSystem{
-		ctx: ctx, api: factory, root: strings.TrimRight(applicationRoot, "/"),
+		ctx: mountContext, api: factory, root: strings.TrimRight(applicationRoot, "/"),
 		cacheDir: cacheDir,
+		directoryCache: newDirectoryListCache(
+			defaultDirectoryCacheCapacity,
+			defaultDirectoryCacheBytes,
+			defaultDirectoryCacheTTL,
+			nil,
+		),
+		fileHydrations: newFileHydrationCache(defaultFileHydrationConcurrency),
 	}
 	behavior, err := gofs.NewOptions(fs, gofs.WithCaseInsensitive(true), gofs.WithProvideFileID(true))
-	if err != nil { return m.status, fmt.Errorf("initialize WinFsp filesystem: %w", err) }
+	if err != nil {
+		cancel()
+		fs.close()
+		return m.status, fmt.Errorf("initialize WinFsp filesystem: %w", err)
+	}
 	mounted, err := winfsp.Mount(behavior, mountpoint)
 	if err != nil {
+		cancel()
+		fs.close()
 		return m.status, fmt.Errorf("mount %s failed; install the WinFsp runtime and try again: %w", mountpoint, err)
 	}
-	m.mount, m.filesystem = mounted, fs
+	m.mount, m.filesystem, m.cancel = mounted, fs, cancel
 	m.status = Status{Mounted: true, Mountpoint: mountpoint, Provider: "TeraBox", Mode: "Hybrid prototype", Message: "TeraBox virtual drive mounted. Files are downloaded to the local cache when opened; edited files upload when closed."}
 	return m.status, nil
 }
@@ -68,10 +89,18 @@ func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicati
 func (m *Manager) Unmount() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Cancel provider operations before asking WinFsp to drain callbacks.
+	if m.cancel != nil {
+		m.cancel()
+		m.cancel = nil
+	}
+	if m.filesystem != nil {
+		m.filesystem.close()
+		m.filesystem = nil
+	}
 	if m.mount != nil {
 		m.mount.Unmount()
 		m.mount = nil
-		m.filesystem = nil
 	}
 	m.status = Status{Mounted: false, Message: "Virtual drive is unmounted."}
 	return m.status
@@ -84,15 +113,32 @@ func (m *Manager) GetStatus() Status {
 }
 
 type cloudFileSystem struct {
-	ctx context.Context
-	api APIClientFactory
-	root string
-	cacheDir string
-	cacheLocks sync.Map
+	ctx             context.Context
+	api              APIClientFactory
+	root             string
+	cacheDir         string
+	directoryCache   *directoryListCache
+	fileHydrations   *fileHydrationCache
 }
 
 func (fs *cloudFileSystem) apiClient() (*terabox.APIClient, error) {
-	return fs.api(fs.ctx)
+	return fs.apiClientFor(fs.ctx)
+}
+
+func (fs *cloudFileSystem) apiClientFor(ctx context.Context) (*terabox.APIClient, error) {
+	return fs.api(ctx)
+}
+
+func (fs *cloudFileSystem) close() {
+	if fs == nil {
+		return
+	}
+	if fs.directoryCache != nil {
+		fs.directoryCache.close()
+	}
+	if fs.fileHydrations != nil {
+		fs.fileHydrations.close()
+	}
 }
 
 func (fs *cloudFileSystem) remotePath(name string) (string, error) {
@@ -103,16 +149,40 @@ func (fs *cloudFileSystem) remotePath(name string) (string, error) {
 }
 
 func (fs *cloudFileSystem) list(remoteDir string) ([]provider.File, error) {
-	api, err := fs.apiClient()
-	if err != nil { return nil, err }
+	if fs.directoryCache == nil {
+		return fs.listRemote(fs.ctx, remoteDir)
+	}
+	return fs.directoryCache.getOrLoad(fs.ctx, remoteDir, func(ctx context.Context) ([]provider.File, error) {
+		return fs.listRemote(ctx, remoteDir)
+	})
+}
+
+func (fs *cloudFileSystem) listRemote(ctx context.Context, remoteDir string) ([]provider.File, error) {
+	api, err := fs.apiClientFor(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var all []provider.File
 	for page := 1; page <= 1000; page++ {
-		items, more, err := api.ListDirectory(fs.ctx, remoteDir, page, 1000)
-		if err != nil { return nil, err }
+		items, more, err := api.ListDirectory(ctx, remoteDir, page, 1000)
+		if err != nil {
+			return nil, err
+		}
 		all = append(all, items...)
-		if !more { return all, nil }
+		if !more {
+			return all, nil
+		}
 	}
 	return nil, errors.New("TeraBox directory exceeded the 1000-page safety limit")
+}
+
+// invalidateDirectoryCache discards all cached directory snapshots after a
+// successful remote mutation. It also cancels and detaches active loads so an
+// older provider response cannot repopulate the cache after invalidation.
+func (fs *cloudFileSystem) invalidateDirectoryCache() {
+	if fs != nil && fs.directoryCache != nil {
+		fs.directoryCache.invalidateAll()
+	}
 }
 
 func (fs *cloudFileSystem) lookup(name string) (provider.File, error) {
@@ -144,27 +214,57 @@ func (fs *cloudFileSystem) Mkdir(name string, perm os.FileMode) error {
 
 func (fs *cloudFileSystem) Remove(name string) error {
 	remote, err := fs.remotePath(name)
-	if err != nil { return err }
-	if remote == fs.root + "/" { return errors.New("the TeraBox application root cannot be deleted") }
-	item, err := fs.lookup(name); if err != nil { return err }; remote = item.Path
+	if err != nil {
+		return err
+	}
+	if remote == fs.root+"/" {
+		return errors.New("the TeraBox application root cannot be deleted")
+	}
+	item, err := fs.lookup(name)
+	if err != nil {
+		return err
+	}
 	api, err := fs.apiClient()
-	if err != nil { return err }
-	return api.DeletePath(fs.ctx, remote)
+	if err != nil {
+		return err
+	}
+	if err := api.DeletePath(fs.ctx, item.Path); err != nil {
+		return err
+	}
+	fs.invalidateDirectoryCache()
+	return nil
 }
 
 func (fs *cloudFileSystem) Rename(source, target string) error {
 	src, err := fs.remotePath(source)
-	if err != nil { return err }
-	item, lookupErr := fs.lookup(source); if lookupErr != nil { return lookupErr }; src = item.Path
-	dst, err := fs.remotePath(target)
-	if err != nil { return err }
-	if src == fs.root + "/" || dst == fs.root + "/" { return errors.New("the TeraBox application root cannot be renamed") }
-	api, err := fs.apiClient()
-	if err != nil { return err }
-	if path.Dir(src) == path.Dir(dst) {
-		return api.Rename(fs.ctx, src, path.Base(dst))
+	if err != nil {
+		return err
 	}
-	return api.Move(fs.ctx, src, path.Dir(dst), path.Base(dst))
+	item, err := fs.lookup(source)
+	if err != nil {
+		return err
+	}
+	src = item.Path
+	dst, err := fs.remotePath(target)
+	if err != nil {
+		return err
+	}
+	if src == fs.root+"/" || dst == fs.root+"/" {
+		return errors.New("the TeraBox application root cannot be renamed")
+	}
+	api, err := fs.apiClient()
+	if err != nil {
+		return err
+	}
+	if path.Dir(src) == path.Dir(dst) {
+		err = api.Rename(fs.ctx, src, path.Base(dst))
+	} else {
+		err = api.Move(fs.ctx, src, path.Dir(dst), path.Base(dst))
+	}
+	if err == nil {
+		fs.invalidateDirectoryCache()
+	}
+	return err
 }
 
 func (fs *cloudFileSystem) OpenFile(name string, flag int, perm os.FileMode) (gofs.File, error) {
@@ -213,36 +313,89 @@ func (fs *cloudFileSystem) ensureCached(item provider.File) (string, error) {
 	key := fmt.Sprintf("%s:%d:%d", item.ID, item.Size, item.ModifiedAt.Unix())
 	sum := sha256.Sum256([]byte(key))
 	local := filepath.Join(fs.cacheDir, hex.EncodeToString(sum[:]))
-	lockValue, _ := fs.cacheLocks.LoadOrStore(local, &sync.Mutex{})
-	cacheLock := lockValue.(*sync.Mutex)
-	cacheLock.Lock()
-	defer cacheLock.Unlock()
+
+	lookup := func() (string, bool) {
+		stat, err := os.Stat(local)
+		if err != nil || stat.Size() != item.Size {
+			return "", false
+		}
+		return local, true
+	}
+	// A complete local copy is independently usable and should remain available
+	// even when this filesystem has no live provider context (for example during
+	// shutdown or when validating cache recovery in tests).
+	if cached, found := lookup(); found {
+		return cached, nil
+	}
 	if stat, err := os.Stat(local); err == nil {
-		if stat.Size() == item.Size { return local, nil }
-		// A size mismatch can indicate a locally edited file whose previous
-		// upload failed. Never delete that only remaining copy automatically.
-		return "", fmt.Errorf("local cache for %q differs from cloud size; preserving it instead of overwriting possible unsynced changes", item.Name)
+		if stat.Size() != item.Size {
+			return "", fmt.Errorf("local cache for %q differs from cloud size; preserving it instead of overwriting possible unsynced changes", item.Name)
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("inspect virtual-drive cache: %w", err)
 	}
-	api, err := fs.apiClient()
-	if err != nil { return "", err }
-	body, err := api.Download(fs.ctx, item.ID)
-	if err != nil { return "", err }
-	defer body.Close()
-	tmp, err := os.CreateTemp(fs.cacheDir, "download-*")
-	if err != nil { return "", err }
-	tmpName := tmp.Name()
-	ok := false
-	defer func(){ _ = tmp.Close(); if !ok { _ = os.Remove(tmpName) } }()
-	written, err := io.Copy(tmp, body)
-	if err != nil { return "", fmt.Errorf("cache TeraBox file: %w", err) }
-	if item.Size > 0 && written != item.Size { return "", fmt.Errorf("download size mismatch: expected %d bytes, received %d", item.Size, written) }
-	if err := tmp.Sync(); err != nil { return "", err }
-	if err := tmp.Close(); err != nil { return "", err }
-	if err := os.Rename(tmpName, local); err != nil { return "", err }
-	ok = true
-	return local, nil
+	loader := func(ctx context.Context) (string, error) {
+		if stat, err := os.Stat(local); err == nil {
+			if stat.Size() == item.Size {
+				return local, nil
+			}
+			// A size mismatch can indicate a locally edited file whose previous
+			// upload failed. Never delete that only remaining copy automatically.
+			return "", fmt.Errorf("local cache for %q differs from cloud size; preserving it instead of overwriting possible unsynced changes", item.Name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect virtual-drive cache: %w", err)
+		}
+
+		api, err := fs.apiClientFor(ctx)
+		if err != nil {
+			return "", err
+		}
+		body, err := api.Download(ctx, item.ID)
+		if err != nil {
+			return "", err
+		}
+		defer body.Close()
+
+		tmp, err := os.CreateTemp(fs.cacheDir, "download-*")
+		if err != nil {
+			return "", err
+		}
+		tmpName := tmp.Name()
+		ok := false
+		defer func() {
+			_ = tmp.Close()
+			if !ok {
+				_ = os.Remove(tmpName)
+			}
+		}()
+
+		written, err := io.Copy(tmp, body)
+		if err != nil {
+			return "", fmt.Errorf("cache TeraBox file: %w", err)
+		}
+		if item.Size > 0 && written != item.Size {
+			return "", fmt.Errorf("download size mismatch: expected %d bytes, received %d", item.Size, written)
+		}
+		if err := tmp.Sync(); err != nil {
+			return "", err
+		}
+		if err := tmp.Close(); err != nil {
+			return "", err
+		}
+		if err := os.Rename(tmpName, local); err != nil {
+			// Another stale/abandoned loader for the same immutable revision may
+			// have won the atomic rename. Accept it only after size verification.
+			if stat, statErr := os.Stat(local); statErr == nil && stat.Size() == item.Size {
+				ok = true
+				return local, nil
+			}
+			return "", err
+		}
+		ok = true
+		return local, nil
+	}
+
+	return fs.fileHydrations.getOrLoad(fs.ctx, key, lookup, loader)
 }
 
 type cloudInfo struct { file provider.File }
@@ -313,15 +466,27 @@ func (h *cloudHandle) Readdir(count int) ([]os.FileInfo,error) {
 	return result,nil
 }
 func (h *cloudHandle) uploadIfDirty() error {
-	if !h.dirty || h.file==nil || h.filesystem==nil{return nil}
-	if err:=h.file.Sync();err!=nil{return err}
-	api,err:=h.filesystem.apiClient();if err!=nil{return err}
+	if !h.dirty || h.file == nil || h.filesystem == nil {
+		return nil
+	}
+	if err := h.file.Sync(); err != nil {
+		return err
+	}
+	api, err := h.filesystem.apiClient()
+	if err != nil {
+		return err
+	}
 	policy := 0
-	if h.overwrite { policy = 3 }
-	if _,err:=api.UploadFile(h.filesystem.ctx,h.file.Name(),h.remotePath,terabox.UploadOptions{RenamePolicy: &policy});err!=nil{return fmt.Errorf("upload edited virtual-drive file: %w",err)}
-	h.dirty=false
-	h.overwrite=true
-	h.invalidateCache=true
+	if h.overwrite {
+		policy = 3
+	}
+	if _, err := api.UploadFile(h.filesystem.ctx, h.file.Name(), h.remotePath, terabox.UploadOptions{RenamePolicy: &policy}); err != nil {
+		return fmt.Errorf("upload edited virtual-drive file: %w", err)
+	}
+	h.dirty = false
+	h.overwrite = true
+	h.invalidateCache = true
+	h.filesystem.invalidateDirectoryCache()
 	return nil
 }
 func (h *cloudHandle) Close() error {
