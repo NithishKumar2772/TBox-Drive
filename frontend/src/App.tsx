@@ -25,6 +25,7 @@ declare global {
       MoveFile: (accountID: string, remotePath: string, destinationDir: string, newName: string) => Promise<void>;
       CopyFile: (accountID: string, remotePath: string, destinationDir: string, newName: string) => Promise<void>;
       ListFiles: (accountID: string, parentPath: string, pageToken: string) => Promise<FilePage>;
+      GetFileThumbnail: (accountID: string, file: CloudFile) => Promise<string>;
       GetStorageQuota: (accountID: string) => Promise<Quota>;
       SelectUploadFile: () => Promise<string>;
       SelectUploadFiles: () => Promise<string[]>;
@@ -50,6 +51,7 @@ const formatDuration = (seconds: number) => {
   const secs = total % 60;
   return hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m ${secs}s` : `${secs}s`;
 };
+const isPreviewableImage = (name: string) => /\.(?:jpe?g|png|gif)$/i.test(name);
 const formatBytes = (value: number) => {
   if (!value) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -78,6 +80,8 @@ export default function App() {
   const [autoUpdateCheck, setAutoUpdateCheck] = useState(() => window.localStorage.getItem("tbox-auto-update-check") !== "false");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateMessage, setUpdateMessage] = useState("");
+  const [imagePreview, setImagePreview] = useState<{ file: CloudFile; src: string } | null>(null);
+  const [previewLoadingID, setPreviewLoadingID] = useState("");
   const [activeView, setActiveView] = useState<"home" | "files" | "pictures" | "documents" | "archives" | "videos" | "music" | "transfers" | "drive" | "settings">("home");
   const [driveStatus, setDriveStatus] = useState<DriveStatus>({ mounted: false, message: "Virtual drive is not mounted." });
   const [driveLetter, setDriveLetter] = useState("T:");
@@ -354,6 +358,20 @@ export default function App() {
     finally { setActiveTransferId(""); setBusy(false); await refreshTransfers(); }
   };
 
+  const previewImageFile = async (file: CloudFile) => {
+    const api = desktop();
+    if (!api || !accountID || !isPreviewableImage(file.name)) return;
+    setPreviewLoadingID(file.id);
+    try {
+      const src = await api.GetFileThumbnail(accountID, file);
+      setImagePreview({ file, src });
+    } catch (error) {
+      setMessage(`Image preview unavailable: ${String(error)}`);
+    } finally {
+      setPreviewLoadingID(current => current === file.id ? "" : current);
+    }
+  };
+
   const disconnect = async () => {
     const api = desktop();
     if (!api || !accountID) return;
@@ -434,6 +452,15 @@ export default function App() {
         </header>
 
         {status && !status.ready && <div className="notice"><strong>Setup required</strong><span>{status.message}</span></div>}
+        {imagePreview && <div className="preview-overlay" role="presentation" onClick={() => setImagePreview(null)}>
+          <section className="preview-dialog" role="dialog" aria-modal="true" aria-label={`Image preview: ${imagePreview.file.name}`} onClick={event => event.stopPropagation()}>
+            <div className="panel-head">
+              <div><p className="eyebrow">IMAGE PREVIEW</p><h2>{imagePreview.file.name}</h2></div>
+              <button className="secondary" onClick={() => setImagePreview(null)}>Close</button>
+            </div>
+            <img src={imagePreview.src} alt={imagePreview.file.name} />
+          </section>
+        </div>}
         {message && <div className="message" role="status">{message}</div>}
         {activeTransferId && <div className="notice"><strong>Transfer running</strong><span>Cancel the active upload or download without affecting completed transfers.</span><button className="secondary danger" onClick={() => void cancelActiveTransfer()}>Cancel current transfer</button></div>}
         {device && <div className="connect-panel">
@@ -470,6 +497,7 @@ export default function App() {
                   <span>{file.isDirectory ? "—" : formatBytes(file.size)}</span>
                   <span>{file.modifiedAt ? new Date(file.modifiedAt).toLocaleDateString() : "—"}</span>
                   <span className="row-actions">
+                    {!file.isDirectory && isPreviewableImage(file.name) && <button className="text-button" onClick={() => void previewImageFile(file)} disabled={busy || previewLoadingID === file.id}>{previewLoadingID === file.id ? "Previewing…" : "Preview"}</button>}
                     {!file.isDirectory && <button className="text-button" onClick={() => download(file)} disabled={busy}>Download</button>}
                     <button className="text-button" onClick={() => rename(file)} disabled={busy}>Rename</button>
                     <button className="text-button" onClick={() => move(file)} disabled={busy}>Move</button>
