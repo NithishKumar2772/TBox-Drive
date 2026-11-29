@@ -10,27 +10,40 @@ import (
 
 const (
 	defaultDirectoryCacheCapacity = 128
-	defaultDirectoryCacheEntries  = 20000
+	defaultDirectoryCacheBytes    = 32 << 20
 	defaultDirectoryCacheTTL      = 5 * time.Second
 )
 
-// directoryListCache bounds both the number of cached folders and the number
-// of retained file entries. A generation prevents a list request that began
-// before a cloud mutation from repopulating the cache with stale contents.
+const estimatedDirectoryFileOverhead = 128
+
+// directoryListCache bounds both cached folders and estimated retained bytes.
+// A generation prevents a listing started before a cloud mutation from
+// repopulating the cache with stale contents.
 type directoryListCache struct {
 	mu      sync.Mutex
 	entries *cache.LRU[string, []provider.File]
 	epoch   uint64
 }
 
-func newDirectoryListCache(capacity, maxEntries int, ttl time.Duration, now func() time.Time) *directoryListCache {
+func newDirectoryListCache(capacity, maxBytes int, ttl time.Duration, now func() time.Time) *directoryListCache {
 	return &directoryListCache{
 		entries: cache.NewLRU[string, []provider.File](cache.LRUConfig[[]provider.File]{
 			Capacity:  capacity,
-			MaxWeight: maxEntries,
+			MaxWeight: maxBytes,
 			TTL:       ttl,
 			Now:       now,
-			Weight:    func(files []provider.File) int { return len(files) },
+			Weight: func(files []provider.File) int {
+				weight := 0
+				maxInt := int(^uint(0) >> 1)
+				for _, file := range files {
+					size := estimatedDirectoryFileOverhead + len(file.ID) + len(file.Name) + len(file.Path) + len(file.ETag)
+					if size > maxInt-weight {
+						return maxBytes + 1
+					}
+					weight += size
+				}
+				return weight
+			},
 			Clone: func(files []provider.File) []provider.File {
 				return append([]provider.File(nil), files...)
 			},
