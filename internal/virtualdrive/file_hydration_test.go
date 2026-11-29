@@ -8,6 +8,22 @@ import (
 	"time"
 )
 
+func TestFileHydrationCacheCloseRejectsNewLoads(t *testing.T) {
+	cache := newFileHydrationCache(1)
+	cache.close()
+	var called atomic.Int32
+	_, err := cache.getOrLoad(context.Background(), "after-close", nil, func(context.Context) (string, error) {
+		called.Add(1)
+		return "unexpected", nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("getOrLoad() after close error = %v, want context.Canceled", err)
+	}
+	if got := called.Load(); got != 0 {
+		t.Fatalf("loader calls after close = %d, want 0", got)
+	}
+}
+
 func TestFileHydrationCacheCoalescesDownloadsAndKeepsRemainingWaiter(t *testing.T) {
 	cache := newFileHydrationCache(2)
 	started := make(chan struct{})
