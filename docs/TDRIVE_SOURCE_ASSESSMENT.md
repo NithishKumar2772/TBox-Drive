@@ -98,12 +98,14 @@ The uploaded source archive is MIT-licensed. Any substantial copied or adapted p
 - Source archive integrity and package structure: inspected (1,834 ZIP entries including archive root; no corrupt member).
 - Source/target architecture comparison: completed.
 - Reuse matrix and phased migration plan: recorded.
-- Portable path validation adapted from TDrive `backend/mountpath/path.go` into the TBox virtual-drive boundary. The implementation normalizes Unicode to NFC and rejects traversal, malformed separators, Windows-reserved names, control/bidi characters, invalid UTF-8, non-portable characters and oversized paths.
+- Portable path validation adapted from TDrive `backend/mountpath/path.go` into the TBox virtual-drive boundary. It normalizes Unicode to NFC and rejects traversal, malformed separators, Windows-reserved names, control/bidi characters, invalid UTF-8, non-portable characters and oversized paths.
 - A generic weighted, TTL-aware LRU cache adapted from TDrive `backend/mountcache/lru.go` now lives in `internal/core/cache`.
-- The Windows virtual-drive provider path now uses a directory snapshot cache: 128-folder maximum, 32 MiB estimated metadata budget, 5-second TTL, defensive slice copies and up to eight distinct in-flight directory loads. Concurrent requests for the same directory share one provider listing; callers can cancel independently.
-- Successful delete, rename/move and virtual-drive upload invalidate the snapshots and cancel/detach active loads. Old responses cannot populate the cache after invalidation; waiters retry against a fresh listing.
-- Focused tests cover LRU expiry/eviction/weight/cloning, cache defensive copying, estimated-byte limits, duplicate-load suppression, independent waiter cancellation and stale-load invalidation.
-- TDrive MIT attribution for path validation, LRU and coalescer adaptations is recorded in `THIRD_PARTY_NOTICES.md`.
-- Complete run [GitHub Actions 46253133792](https://github.com/NithishKumar2772/TBox-Drive/actions/runs/46253133792) passed Go tests, `govulncheck`, vet, Go build, frontend audit/build, Windows desktop/Web build, WinFsp tests and Windows desktop tests. The newer coalescer changes are awaiting their own CI run.
-- Full TDrive source archive/files imported into the target repository: not done.
-- Full application live TeraBox account acceptance: not done.
+- The Windows virtual-drive provider path uses a directory snapshot cache: 128-folder maximum, 32 MiB estimated metadata budget, 5-second TTL, defensive copies and up to eight distinct in-flight directory loads. Concurrent requests for one directory share one provider listing; waiters cancel independently.
+- The Windows virtual-drive file hydration path no longer retains one mutex per opened file. A bounded coordinator (four concurrent distinct downloads) shares an in-flight download for the same file revision, checks the disk cache before contacting TeraBox and preserves size-mismatched local files instead of overwriting possible unsynced edits.
+- Successful delete, rename/move and virtual-drive upload invalidate directory snapshots and detach active directory listings. Mounts now have their own cancellation context; unmount closes both coalescers to stop in-flight provider work.
+- Focused tests cover path safety, LRU expiry/eviction/weight/cloning, directory snapshots and invalidation, duplicate directory loads, independent caller cancellation, per-file download sharing, cached-file reuse, unsynced-file preservation and cache shutdown.
+- TDrive MIT attribution for the adapted path validation, LRU and coalescer designs is recorded in `THIRD_PARTY_NOTICES.md`.
+- Latest fully successful validation: [GitHub Actions run 46253984399](https://github.com/NithishKumar2772/TBox-Drive/actions/runs/46253984399). Go tests, `govulncheck`, `go vet`, Go build, frontend audit/build, Windows desktop/Web build, WinFsp virtual-drive tests and Windows desktop application tests all passed.
+- Windows x64 CI artifact: `TBoxDrive-windows-amd64`, 16,629,591 bytes, SHA-256 `3169f4e474697da72e879004e21ee0ba985dc4cc3dc24ec9a45a7c6b2e382976`. This is a temporary Actions artifact, not a signed or published release.
+- Full TDrive archive/files imported into the target repository: not done.
+- Live TeraBox account acceptance: not performed.
