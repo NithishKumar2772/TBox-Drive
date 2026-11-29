@@ -18,11 +18,11 @@ import (
 
 var (
 	// ErrDiskCacheDisabled means the configured budget does not permit caching.
-	ErrDiskCacheDisabled = errors.New("thumbnail cache is disabled")
+	ErrDiskCacheDisabled = errors.New("disk cache is disabled")
 	// ErrDiskCacheEntryTooLarge means one value cannot fit within the cache budget.
-	ErrDiskCacheEntryTooLarge = errors.New("thumbnail cache diskEntry exceeds budget")
+	ErrDiskCacheEntryTooLarge = errors.New("disk cache entry exceeds budget")
 	// ErrDiskCacheFull means existing files could not be evicted to reserve space.
-	ErrDiskCacheFull = errors.New("thumbnail cache is full")
+	ErrDiskCacheFull = errors.New("disk cache is full")
 )
 
 const (
@@ -31,12 +31,12 @@ const (
 	diskCacheDirMode    = 0o700
 	diskCacheFileMode   = 0o600
 
-	// The byte budget normally limits the cache first. The diskEntry cap also
+	// The byte budget normally limits the cache first. The entry cap also
 	// bounds metadata for deployments containing millions of tiny files.
 	defaultMaxDiskCacheEntries = 64 << 10
 )
 
-// DiskCache is a size-capped, on-disk store of generated thumbnails. Values are
+// DiskCache is a size-capped, on-disk store of generated derivatives. Values are
 // opaque bytes keyed by an arbitrary string; the caller is responsible for any
 // encryption of the value before Put (encrypted drives store ciphertext here).
 //
@@ -92,7 +92,7 @@ func NewDiskCache(dir string, maxBytes int64) *DiskCache {
 }
 
 // Get returns the cached bytes for key and refreshes its recency. The boolean
-// is false on a miss (including a disabled cache or an diskEntry that vanished
+// is false on a miss (including a disabled cache or an entry that vanished
 // from disk underneath us).
 func (c *DiskCache) Get(key string) ([]byte, bool) {
 	return c.GetLimited(key, 64<<20)
@@ -500,7 +500,7 @@ func diskCacheRelativeName(key string) string {
 }
 
 // diskCacheLegacyFileName supports caches created before hash sharding. New writes never
-// use this lossy mapping, and Put removes a matching legacy diskEntry.
+// use this lossy mapping, and Put removes a matching legacy entry.
 func diskCacheLegacyFileName(key string) string {
 	var b strings.Builder
 	b.Grow(len(key) + len(diskCacheFileSuffix))
