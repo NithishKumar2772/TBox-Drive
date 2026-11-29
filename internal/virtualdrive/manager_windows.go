@@ -24,10 +24,11 @@ import (
 )
 
 type Manager struct {
-	mu sync.Mutex
-	mount *winfsp.FileSystem
+	mu         sync.Mutex
+	mount      *winfsp.FileSystem
 	filesystem *cloudFileSystem
-	status Status
+	cancel     context.CancelFunc
+	status     Status
 }
 
 func NewManager() *Manager {
@@ -37,6 +38,12 @@ func NewManager() *Manager {
 func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicationRoot, cacheDir, mountpoint string) (Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if ctx == nil {
+		return m.status, errors.New("mount context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return m.status, err
+	}
 	if m.mount != nil {
 		return m.status, errors.New("TBox Drive virtual drive is already mounted")
 	}
@@ -50,8 +57,9 @@ func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicati
 	if err := os.MkdirAll(cacheDir, 0700); err != nil {
 		return m.status, fmt.Errorf("create virtual-drive cache: %w", err)
 	}
+	mountContext, cancel := context.WithCancel(ctx)
 	fs := &cloudFileSystem{
-		ctx: ctx, api: factory, root: strings.TrimRight(applicationRoot, "/"),
+		ctx: mountContext, api: factory, root: strings.TrimRight(applicationRoot, "/"),
 		cacheDir: cacheDir,
 		directoryCache: newDirectoryListCache(
 			defaultDirectoryCacheCapacity,
@@ -62,12 +70,18 @@ func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicati
 		fileHydrations: newFileHydrationCache(defaultFileHydrationConcurrency),
 	}
 	behavior, err := gofs.NewOptions(fs, gofs.WithCaseInsensitive(true), gofs.WithProvideFileID(true))
-	if err != nil { return m.status, fmt.Errorf("initialize WinFsp filesystem: %w", err) }
+	if err != nil {
+		cancel()
+		fs.close()
+		return m.status, fmt.Errorf("initialize WinFsp filesystem: %w", err)
+	}
 	mounted, err := winfsp.Mount(behavior, mountpoint)
 	if err != nil {
+		cancel()
+		fs.close()
 		return m.status, fmt.Errorf("mount %s failed; install the WinFsp runtime and try again: %w", mountpoint, err)
 	}
-	m.mount, m.filesystem = mounted, fs
+	m.mount, m.filesystem, m.cancel = mounted, fs, cancel
 	m.status = Status{Mounted: true, Mountpoint: mountpoint, Provider: "TeraBox", Mode: "Hybrid prototype", Message: "TeraBox virtual drive mounted. Files are downloaded to the local cache when opened; edited files upload when closed."}
 	return m.status, nil
 }
@@ -75,10 +89,18 @@ func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicati
 func (m *Manager) Unmount() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Cancel provider operations before asking WinFsp to drain callbacks.
+	if m.cancel != nil {
+		m.cancel()
+		m.cancel = nil
+	}
+	if m.filesystem != nil {
+		m.filesystem.close()
+		m.filesystem = nil
+	}
 	if m.mount != nil {
 		m.mount.Unmount()
 		m.mount = nil
-		m.filesystem = nil
 	}
 	m.status = Status{Mounted: false, Message: "Virtual drive is unmounted."}
 	return m.status
@@ -107,6 +129,18 @@ func (fs *cloudFileSystem) apiClientFor(ctx context.Context) (*terabox.APIClient
 	return fs.api(ctx)
 }
 
+func (fs *cloudFileSystem) close() {
+	if fs == nil {
+		return
+	}
+	if fs.directoryCache != nil {
+		fs.directoryCache.close()
+	}
+	if fs.fileHydrations != nil {
+		fs.fileHydrations.close()
+	}
+}
+
 func (fs *cloudFileSystem) remotePath(name string) (string, error) {
 	rel, err := NormalizeVirtualPath(name)
 	if err != nil { return "", err }
@@ -124,7 +158,7 @@ func (fs *cloudFileSystem) list(remoteDir string) ([]provider.File, error) {
 }
 
 func (fs *cloudFileSystem) listRemote(ctx context.Context, remoteDir string) ([]provider.File, error) {
-	api, err := fs.apiClient()
+	api, err := fs.apiClientFor(ctx)
 	if err != nil {
 		return nil, err
 	}
