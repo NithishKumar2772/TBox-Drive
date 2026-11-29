@@ -59,6 +59,7 @@ func (m *Manager) Mount(ctx context.Context, factory APIClientFactory, applicati
 			defaultDirectoryCacheTTL,
 			nil,
 		),
+		fileHydrations: newFileHydrationCache(defaultFileHydrationConcurrency),
 	}
 	behavior, err := gofs.NewOptions(fs, gofs.WithCaseInsensitive(true), gofs.WithProvideFileID(true))
 	if err != nil { return m.status, fmt.Errorf("initialize WinFsp filesystem: %w", err) }
@@ -90,16 +91,20 @@ func (m *Manager) GetStatus() Status {
 }
 
 type cloudFileSystem struct {
-	ctx            context.Context
-	api             APIClientFactory
-	root            string
-	cacheDir        string
-	directoryCache  *directoryListCache
-	cacheLocks      sync.Map
+	ctx             context.Context
+	api              APIClientFactory
+	root             string
+	cacheDir         string
+	directoryCache   *directoryListCache
+	fileHydrations   *fileHydrationCache
 }
 
 func (fs *cloudFileSystem) apiClient() (*terabox.APIClient, error) {
-	return fs.api(fs.ctx)
+	return fs.apiClientFor(fs.ctx)
+}
+
+func (fs *cloudFileSystem) apiClientFor(ctx context.Context) (*terabox.APIClient, error) {
+	return fs.api(ctx)
 }
 
 func (fs *cloudFileSystem) remotePath(name string) (string, error) {
@@ -274,36 +279,76 @@ func (fs *cloudFileSystem) ensureCached(item provider.File) (string, error) {
 	key := fmt.Sprintf("%s:%d:%d", item.ID, item.Size, item.ModifiedAt.Unix())
 	sum := sha256.Sum256([]byte(key))
 	local := filepath.Join(fs.cacheDir, hex.EncodeToString(sum[:]))
-	lockValue, _ := fs.cacheLocks.LoadOrStore(local, &sync.Mutex{})
-	cacheLock := lockValue.(*sync.Mutex)
-	cacheLock.Lock()
-	defer cacheLock.Unlock()
-	if stat, err := os.Stat(local); err == nil {
-		if stat.Size() == item.Size { return local, nil }
-		// A size mismatch can indicate a locally edited file whose previous
-		// upload failed. Never delete that only remaining copy automatically.
-		return "", fmt.Errorf("local cache for %q differs from cloud size; preserving it instead of overwriting possible unsynced changes", item.Name)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("inspect virtual-drive cache: %w", err)
+
+	lookup := func() (string, bool) {
+		stat, err := os.Stat(local)
+		if err != nil || stat.Size() != item.Size {
+			return "", false
+		}
+		return local, true
 	}
-	api, err := fs.apiClient()
-	if err != nil { return "", err }
-	body, err := api.Download(fs.ctx, item.ID)
-	if err != nil { return "", err }
-	defer body.Close()
-	tmp, err := os.CreateTemp(fs.cacheDir, "download-*")
-	if err != nil { return "", err }
-	tmpName := tmp.Name()
-	ok := false
-	defer func(){ _ = tmp.Close(); if !ok { _ = os.Remove(tmpName) } }()
-	written, err := io.Copy(tmp, body)
-	if err != nil { return "", fmt.Errorf("cache TeraBox file: %w", err) }
-	if item.Size > 0 && written != item.Size { return "", fmt.Errorf("download size mismatch: expected %d bytes, received %d", item.Size, written) }
-	if err := tmp.Sync(); err != nil { return "", err }
-	if err := tmp.Close(); err != nil { return "", err }
-	if err := os.Rename(tmpName, local); err != nil { return "", err }
-	ok = true
-	return local, nil
+	loader := func(ctx context.Context) (string, error) {
+		if stat, err := os.Stat(local); err == nil {
+			if stat.Size() == item.Size {
+				return local, nil
+			}
+			// A size mismatch can indicate a locally edited file whose previous
+			// upload failed. Never delete that only remaining copy automatically.
+			return "", fmt.Errorf("local cache for %q differs from cloud size; preserving it instead of overwriting possible unsynced changes", item.Name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect virtual-drive cache: %w", err)
+		}
+
+		api, err := fs.apiClientFor(ctx)
+		if err != nil {
+			return "", err
+		}
+		body, err := api.Download(ctx, item.ID)
+		if err != nil {
+			return "", err
+		}
+		defer body.Close()
+
+		tmp, err := os.CreateTemp(fs.cacheDir, "download-*")
+		if err != nil {
+			return "", err
+		}
+		tmpName := tmp.Name()
+		ok := false
+		defer func() {
+			_ = tmp.Close()
+			if !ok {
+				_ = os.Remove(tmpName)
+			}
+		}()
+
+		written, err := io.Copy(tmp, body)
+		if err != nil {
+			return "", fmt.Errorf("cache TeraBox file: %w", err)
+		}
+		if item.Size > 0 && written != item.Size {
+			return "", fmt.Errorf("download size mismatch: expected %d bytes, received %d", item.Size, written)
+		}
+		if err := tmp.Sync(); err != nil {
+			return "", err
+		}
+		if err := tmp.Close(); err != nil {
+			return "", err
+		}
+		if err := os.Rename(tmpName, local); err != nil {
+			// Another stale/abandoned loader for the same immutable revision may
+			// have won the atomic rename. Accept it only after size verification.
+			if stat, statErr := os.Stat(local); statErr == nil && stat.Size() == item.Size {
+				ok = true
+				return local, nil
+			}
+			return "", err
+		}
+		ok = true
+		return local, nil
+	}
+
+	return fs.fileHydrations.getOrLoad(fs.ctx, key, lookup, loader)
 }
 
 type cloudInfo struct { file provider.File }
