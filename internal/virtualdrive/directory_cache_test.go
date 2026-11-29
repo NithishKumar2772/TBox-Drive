@@ -1,6 +1,7 @@
 package virtualdrive
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -9,7 +10,7 @@ import (
 
 func TestDirectoryListCacheClonesSnapshotsAndExpires(t *testing.T) {
 	now := time.Date(2026, time.November, 29, 10, 0, 0, 0, time.UTC)
-	cache := newDirectoryListCache(2, 4, time.Minute, func() time.Time { return now })
+	cache := newDirectoryListCache(2, 1<<20, time.Minute, func() time.Time { return now })
 	files := []provider.File{{ID: "1", Name: "report.txt", Path: "/root/report.txt"}}
 	epoch, _, found := cache.get("/root")
 	if found {
@@ -34,8 +35,8 @@ func TestDirectoryListCacheClonesSnapshotsAndExpires(t *testing.T) {
 	}
 }
 
-func TestDirectoryListCacheBoundsRetainedEntriesAndInvalidatesOldLoads(t *testing.T) {
-	cache := newDirectoryListCache(2, 3, time.Minute, nil)
+func TestDirectoryListCacheBoundsEstimatedBytesAndInvalidatesOldLoads(t *testing.T) {
+	cache := newDirectoryListCache(2, 400, time.Minute, nil)
 	epoch, _, _ := cache.get("/one")
 	if !cache.put("/one", []provider.File{{ID: "1"}, {ID: "2"}}, epoch) {
 		t.Fatal("first snapshot was not cached")
@@ -46,6 +47,10 @@ func TestDirectoryListCacheBoundsRetainedEntriesAndInvalidatesOldLoads(t *testin
 	}
 	if got := cache.len(); got != 1 {
 		t.Fatalf("cache retained %d folders, want oldest weighted entry evicted leaving 1", got)
+	}
+	epoch, _, _ = cache.get("/oversized")
+	if cache.put("/oversized", []provider.File{{ID: "large", Name: strings.Repeat("x", 500)}}, epoch) {
+		t.Fatal("oversized listing was admitted")
 	}
 	epoch, _, _ = cache.get("/stale-load")
 	cache.invalidateAll()
