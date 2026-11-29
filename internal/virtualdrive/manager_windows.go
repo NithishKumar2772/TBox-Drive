@@ -321,6 +321,19 @@ func (fs *cloudFileSystem) ensureCached(item provider.File) (string, error) {
 		}
 		return local, true
 	}
+	// A complete local copy is independently usable and should remain available
+	// even when this filesystem has no live provider context (for example during
+	// shutdown or when validating cache recovery in tests).
+	if cached, found := lookup(); found {
+		return cached, nil
+	}
+	if stat, err := os.Stat(local); err == nil {
+		if stat.Size() != item.Size {
+			return "", fmt.Errorf("local cache for %q differs from cloud size; preserving it instead of overwriting possible unsynced changes", item.Name)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("inspect virtual-drive cache: %w", err)
+	}
 	loader := func(ctx context.Context) (string, error) {
 		if stat, err := os.Stat(local); err == nil {
 			if stat.Size() == item.Size {
