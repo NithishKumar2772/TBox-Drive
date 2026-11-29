@@ -94,7 +94,7 @@ func TestFileHydrationCacheValidatesInputs(t *testing.T) {
 	cache := newFileHydrationCache(1)
 	if _, err := cache.getOrLoad(nil, "key", nil, func(context.Context) (string, error) {
 		return "unexpected", nil
-	}); !errors.Is(err, cache.ErrNilContext) {
+	}); !errors.Is(err, corecache.ErrNilContext) {
 		t.Fatalf("nil context error = %v, want ErrNilContext", err)
 	}
 	if _, err := cache.getOrLoad(context.Background(), "key", nil, nil); err == nil {
