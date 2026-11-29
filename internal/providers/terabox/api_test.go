@@ -80,3 +80,76 @@ func TestAPIClientDoesNotFollowCredentialRedirect(t *testing.T) {
 	if err == nil { t.Fatal("expected redirect response to be rejected") }
 	if redirected.Load() { t.Fatal("credential-bearing request followed redirect to a different host") }
 }
+
+func TestFindFileByPathReturnsOnlyAnApplicationScopedMatch(t *testing.T) {
+	const appRoot = "/From: Other Applications/TBox-Drive-123"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("dir"); got != appRoot+"/Pictures" {
+			t.Errorf("directory = %q, want %q", got, appRoot+"/Pictures")
+		}
+		if got := r.URL.Query().Get("access_tokens"); got != "test-token" {
+			t.Errorf("access token = %q, want test-token", got)
+		}
+		fmt.Fprint(w, `{"errno":0,"has_more":0,"info":[{"fs_id":77,"path":"/From: Other Applications/TBox-Drive-123/Pictures/photo.png","server_filename":"photo.png","size":1234,"isdir":0,"server_mtime":1700000000}]}`)
+	}))
+	defer server.Close()
+	api, err := newTestAPIWithLoopback(APIConfig{
+		AccessToken: "test-token",
+		TokenInfo: TokenInfo{APIDomain: server.URL, UploadDomain: server.URL},
+		ApplicationRoot: appRoot,
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := api.FindFileByPath(context.Background(), appRoot+"/Pictures/photo.png")
+	if err != nil {
+		t.Fatalf("FindFileByPath() error = %v", err)
+	}
+	if file.ID != "77" || file.Name != "photo.png" || file.Size != 1234 || file.IsDirectory {
+		t.Fatalf("FindFileByPath() = %+v", file)
+	}
+}
+
+func TestFindFileByPathRejectsOutsideRootWithoutRequest(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+	}))
+	defer server.Close()
+	api, err := newTestAPIWithLoopback(APIConfig{
+		AccessToken: "test-token",
+		TokenInfo: TokenInfo{APIDomain: server.URL, UploadDomain: server.URL},
+		ApplicationRoot: "/app",
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.FindFileByPath(context.Background(), "/outside/secret.png"); err == nil {
+		t.Fatal("outside application-folder path was accepted")
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("provider requests = %d, want 0", got)
+	}
+}
+
+func TestFindFileByPathReturnsNotFoundForMissingItem(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"errno":0,"has_more":0,"info":[]}`)
+	}))
+	defer server.Close()
+	api, err := newTestAPIWithLoopback(APIConfig{
+		AccessToken: "test-token",
+		TokenInfo: TokenInfo{APIDomain: server.URL, UploadDomain: server.URL},
+		ApplicationRoot: "/app",
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.FindFileByPath(context.Background(), "/app/Pictures/missing.png"); err == nil {
+		t.Fatal("missing file path was accepted")
+	}
+}
+
