@@ -100,9 +100,10 @@ The uploaded source archive is MIT-licensed. Any substantial copied or adapted p
 - Reuse matrix and phased migration plan: recorded.
 - Portable path validation adapted from TDrive `backend/mountpath/path.go` into the TBox virtual-drive boundary. The implementation normalizes Unicode to NFC and rejects traversal, malformed separators, Windows-reserved names, control/bidi characters, invalid UTF-8, non-portable characters and oversized paths.
 - A generic weighted, TTL-aware LRU cache adapted from TDrive `backend/mountcache/lru.go` now lives in `internal/core/cache`.
-- The Windows virtual-drive provider path now uses a directory snapshot cache: 128-folder maximum, 32 MiB estimated metadata budget, 5-second TTL, defensive slice copies and generation-based invalidation after successful delete, rename/move and upload. A list request started before a mutation cannot repopulate the cache after invalidation.
-- Focused tests cover LRU expiry/eviction/weight/cloning, directory snapshot defensive copying, byte-budget eviction, expiry and stale-generation rejection.
-- TDrive MIT attribution for path validation and LRU design is recorded in `THIRD_PARTY_NOTICES.md`.
-- The latest run for the directory-cache commit is [GitHub Actions run 46253099532](https://github.com/NithishKumar2772/TBox-Drive/actions/runs/46253099532). Go tests passed; vulnerability scan, vet/build, frontend build and Windows build/tests were still running when this status was written.
+- The Windows virtual-drive provider path now uses a directory snapshot cache: 128-folder maximum, 32 MiB estimated metadata budget, 5-second TTL, defensive slice copies and up to eight distinct in-flight directory loads. Concurrent requests for the same directory share one provider listing; callers can cancel independently.
+- Successful delete, rename/move and virtual-drive upload invalidate the snapshots and cancel/detach active loads. Old responses cannot populate the cache after invalidation; waiters retry against a fresh listing.
+- Focused tests cover LRU expiry/eviction/weight/cloning, cache defensive copying, estimated-byte limits, duplicate-load suppression, independent waiter cancellation and stale-load invalidation.
+- TDrive MIT attribution for path validation, LRU and coalescer adaptations is recorded in `THIRD_PARTY_NOTICES.md`.
+- Complete run [GitHub Actions 46253133792](https://github.com/NithishKumar2772/TBox-Drive/actions/runs/46253133792) passed Go tests, `govulncheck`, vet, Go build, frontend audit/build, Windows desktop/Web build, WinFsp tests and Windows desktop tests. The newer coalescer changes are awaiting their own CI run.
 - Full TDrive source archive/files imported into the target repository: not done.
 - Full application live TeraBox account acceptance: not done.
